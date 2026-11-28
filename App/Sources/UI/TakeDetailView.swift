@@ -134,33 +134,33 @@ struct TakeDetailView: View {
             } else if let player = player {
                 // A plain player surface: the system VideoPlayer swallows taps meant for the controls drawn over it.
                 PlayerSurface(player: player)
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { togglePlay() }
-                if !isPlaying {
-                    Button {
-                        togglePlay()
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                            .foregroundColor(.white)
-                            .offset(x: 2)
-                            .frame(width: 54, height: 54)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .glass(Circle())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityLabel("播放")
-                    .accessibilityIdentifier("playVideo")
+                Button {
+                    togglePlay()
+                } label: {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(.white)
+                        .offset(x: isPlaying ? 0 : 2)
+                        .frame(width: 54, height: 54)
+                        .background(Circle().fill(Color.black.opacity(0.45)))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+                        .contentShape(Circle())
+                        .opacity(isPlaying ? 0.55 : 1)
                 }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel(isPlaying ? "暂停" : "播放")
+                .accessibilityIdentifier("playVideo")
             }
+            // Inside a ScrollView, controls under a glass effect do not get taps on iOS 26: plain backgrounds here.
             GlassSegments(items: [SegmentItem(value: false, title: "视频", id: "hero-video"),
                                   SegmentItem(value: true, title: "3D", id: "hero-3d")],
                           selection: Binding(get: { hero3D }, set: { setHero3D($0) }),
                           font: .system(size: 13.5, weight: .medium))
-                .glass(Capsule())
+                .background(Capsule().fill(Color.black.opacity(0.55)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5))
                 .padding(10)
+                .zIndex(2)
             if hero3D {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 2).fill(Theme.points).frame(width: 7, height: 7)
@@ -180,8 +180,8 @@ struct TakeDetailView: View {
             }
         }
         .aspectRatio(heroAspect, contentMode: .fit)
-        .frame(maxWidth: .infinity)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: 560)
     }
 
     private var limitedHere: Bool {

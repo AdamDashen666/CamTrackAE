@@ -25,6 +25,8 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
     }
 
     @Published private(set) var mode: Mode
+    /// Frames drawn so far (updated about once a second; shown in UI-test screenshots).
+    @Published private(set) var renderedFrames = 0
 
     let model: Scene3DModel
     let allowsFollow: Bool
@@ -63,6 +65,8 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
     private var lastBoundsTime: TimeInterval = -10
     private var lastTime: TimeInterval?
     private var meshLoaded = false
+    private var frameCounter = 0
+    private var lastStatsTime: TimeInterval = 0
 
     // Shared between the main thread (gestures, presets, layout) and the render thread.
     private let lock = NSLock()
@@ -232,6 +236,12 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
         let state = model.snapshot()
         let dt = Float(min(0.1, max(0, time - (lastTime ?? time))))
         lastTime = time
+        frameCounter += 1
+        if time - lastStatsTime >= 1 {
+            lastStatsTime = time
+            let frames = frameCounter
+            DispatchQueue.main.async { self.renderedFrames = frames }
+        }
         applyContent(state, time: time)
 
         lock.lock()

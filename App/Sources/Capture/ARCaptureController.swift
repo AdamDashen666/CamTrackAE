@@ -108,6 +108,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     private var arSession: ARSession?
 
     // Main-thread state.
+    private var didStart = false
     private var settings = CaptureSettings()
     private var appliedSessionKey = ""
     private var nativeFPS = 30
@@ -180,6 +181,8 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: Session
 
     func start(with settings: CaptureSettings) {
+        guard !didStart else { return }
+        didStart = true
         self.settings = settings
         applyOverlays(settings)
         startRemainingTimer()

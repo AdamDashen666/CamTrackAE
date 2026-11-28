@@ -41,44 +41,52 @@ struct CaptureLayout {
     }
 }
 
+/// Owns the capture controller. The content is a separate view that observes the controller itself:
+/// a GeometryReader's closure is not re-run when an object owned by the enclosing view publishes a change.
 struct CaptureScreen: View {
-    @EnvironmentObject private var store: SettingsStore
-    @EnvironmentObject private var library: TakeLibrary
     @StateObject private var capture = ARCaptureController()
-    @State private var mode3D = false
-    @State private var showPanel = false
-    @State private var showLibrary = false
-    @State private var hinted3D = false
-    @State private var lastSize: CGSize = .zero
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         GeometryReader { geo in
-            let layout = makeLayout(geo.size)
-            ZStack(alignment: .topLeading) {
-                Color.black
-                if mode3D {
-                    Viewer3DLayer(viewer: capture.viewer3D, capture: capture, layout: layout)
-                        .transition(.opacity)
-                }
-                viewfinder(layout)
-                controls(layout)
-                if showPanel {
-                    Color.black.opacity(0.28)
-                        .onTapGesture { closePanel() }
-                        .transition(.opacity)
-                    panel(layout)
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .onAppear { layoutChanged(layout) }
-            // Rebuild the layout from the new value: the captured `layout` may still be the one from before the change.
-            .onChange(of: geo.size) { newSize in layoutChanged(makeLayout(newSize)) }
-            .onChange(of: capture.formatAspect) { _ in layoutChanged(makeLayout(geo.size)) }
+            CaptureCanvas(capture: capture, viewer: capture.viewer3D, size: geo.size)
         }
         .ignoresSafeArea()
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
+    }
+}
+
+private struct CaptureCanvas: View {
+    @EnvironmentObject private var store: SettingsStore
+    @EnvironmentObject private var library: TakeLibrary
+    @ObservedObject var capture: ARCaptureController
+    @ObservedObject var viewer: Scene3DController
+    let size: CGSize
+    @State private var mode3D = false
+    @State private var showPanel = false
+    @State private var showLibrary = false
+    @State private var hinted3D = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let layout = makeLayout(size)
+        ZStack(alignment: .topLeading) {
+            Color.black
+            // Always in the view tree (shown or hidden), so it never depends on an insertion transition.
+            Viewer3DLayer(viewer: viewer, capture: capture, layout: layout)
+                .opacity(mode3D ? 1 : 0)
+                .allowsHitTesting(mode3D)
+                .accessibilityHidden(!mode3D)
+            viewfinder(layout)
+            controls(layout)
+            if showPanel {
+                Color.black.opacity(0.28)
+                    .onTapGesture { closePanel() }
+                    .transition(.opacity)
+                panel(layout)
+            }
+        }
+        .frame(width: size.width, height: size.height)
         .fullScreenCover(isPresented: $showLibrary) {
             TakesLibraryView()
                 .environmentObject(store)
@@ -87,7 +95,10 @@ struct CaptureScreen: View {
         .onAppear {
             capture.start(with: store.settings)
             UIApplication.shared.isIdleTimerDisabled = true
+            layoutChanged(layout)
         }
+        .onChange(of: size) { newSize in layoutChanged(makeLayout(newSize)) }
+        .onChange(of: capture.formatAspect) { _ in layoutChanged(makeLayout(size)) }
         .onChange(of: store.settings) { newValue in
             capture.apply(settings: newValue)
         }
@@ -144,6 +155,7 @@ struct CaptureScreen: View {
             .strokeBorder(Color.white.opacity(mode3D ? 0.7 : 0), lineWidth: 1.5))
         .shadow(color: .black.opacity(mode3D ? 0.7 : 0), radius: 14, y: 8)
         .offset(x: rect.minX, y: rect.minY)
+        .animation(.spring(response: 0.36, dampingFraction: 0.88), value: mode3D)
     }
 
     // MARK: Controls
@@ -177,7 +189,7 @@ struct CaptureScreen: View {
                 .padding(.leading, l.landscape ? 142 : 14)
                 .padding(.top, l.landscape ? 56 : 140)
                 .frame(width: full.width, height: full.height, alignment: .topLeading)
-            PresetBar(viewer: capture.viewer3D)
+            PresetBar(viewer: viewer)
                 .padding(.bottom, l.landscape ? 20 : 214)
                 .frame(width: full.width, height: full.height, alignment: .bottom)
             if !capture.isRecording && !cautious {
@@ -275,9 +287,9 @@ struct CaptureScreen: View {
         guard on != mode3D else { return }
         if !on && capture.scanState == .scanning { capture.finishScan() }
         capture.setLiveInset(on)
-        capture.viewer3D.setActive(on)
-        if on { capture.viewer3D.setMode(.follow, animated: false) }
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) { mode3D = on }
+        if on { viewer.setMode(.follow, animated: false) }
+        viewer.setActive(on)
+        mode3D = on
         if on && !hinted3D {
             hinted3D = true
             capture.show("跟随视角和主画面取景一样，画面换成了跟踪点；拖动可以转到自由视角")
@@ -286,7 +298,7 @@ struct CaptureScreen: View {
 
     private func layoutChanged(_ l: CaptureLayout) {
         capture.setPreviewSize(l.main.size)
-        capture.viewer3D.setLayout(viewSize: l.size, viewfinder: l.main)
+        viewer.setLayout(viewSize: l.size, viewfinder: l.main)
         capture.setInterfaceRotation(Self.interfaceRotation())
     }
 
@@ -332,6 +344,15 @@ private struct Viewer3DLayer: View {
                     .allowsHitTesting(false)
                 ReticleView(aim: capture.aim, compact: false)
                     .position(x: layout.main.midX, y: layout.main.midY)
+            }
+            if AppBootstrap.isUITesting {
+                // Shows in test screenshots whether SceneKit is actually drawing.
+                Text("3D \(viewer.renderedFrames) 帧")
+                    .font(Theme.hud(11, .medium))
+                    .foregroundColor(Theme.ink3)
+                    .padding(6)
+                    .frame(width: layout.size.width, height: layout.size.height, alignment: .bottomTrailing)
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: layout.size.width, height: layout.size.height)
