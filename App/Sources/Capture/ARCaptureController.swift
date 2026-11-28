@@ -37,6 +37,8 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var nullCount = 0
     @Published private(set) var planeCount = 0
     @Published private(set) var formatText = ""
+    /// Width / height of the sensor image of the running format (the preview is fitted to it).
+    @Published private(set) var formatAspect: CGFloat = 16.0 / 9.0
     @Published private(set) var toast: String?
     @Published private(set) var thermalWarning = false
     let hasLiDAR: Bool
@@ -172,6 +174,9 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         let format = configuration.videoFormat
         configuration.videoHDRAllowed = settings.hdr && format.isVideoHDRSupported
         nativeFPS = format.framesPerSecond
+        if format.imageResolution.height > 0 {
+            formatAspect = format.imageResolution.width / format.imageResolution.height
+        }
         let fps = CaptureSettings.effectiveFPS(override: settings.fpsOverride, native: nativeFPS)
         formatText = "\(Int(format.imageResolution.width))×\(Int(format.imageResolution.height)) · \(fps) fps · \(settings.codec.shortName)"
             + (configuration.videoHDRAllowed ? " · HDR" : "")

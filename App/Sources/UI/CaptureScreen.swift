@@ -13,8 +13,15 @@ struct CaptureScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if ARCaptureController.isSupported {
-                ARViewContainer(controller: capture)
-                    .ignoresSafeArea()
+                // Fit (not fill) the preview to the recorded frame, so what you see is exactly what is recorded.
+                GeometryReader { geometry in
+                    let landscape = geometry.size.width >= geometry.size.height
+                    let aspect = landscape ? capture.formatAspect : 1 / capture.formatAspect
+                    ARViewContainer(controller: capture)
+                        .aspectRatio(aspect, contentMode: .fit)
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+                .ignoresSafeArea()
                 Image(systemName: "plus")
                     .font(.system(size: 28, weight: .ultraLight))
                     .foregroundColor(.white.opacity(0.85))
