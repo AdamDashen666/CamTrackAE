@@ -13,6 +13,17 @@ enum Palette {
     static let axisY = UIColor(red: 0.239, green: 0.863, blue: 0.518, alpha: 1)
     static let axisZ = UIColor(red: 0.357, green: 0.549, blue: 1.0, alpha: 1)
     static let mesh = UIColor(red: 0.84, green: 0.86, blue: 0.90, alpha: 1)
+
+    /// SceneKit blends in linear light, so a faint overlay looks much brighter than the same alpha in the design
+    /// (which blends in sRGB). This alpha makes white over black look like `a` does in the design.
+    static func linearAlpha(_ a: CGFloat) -> CGFloat {
+        a <= 0.04045 ? a / 12.92 : pow((a + 0.055) / 1.055, 2.4)
+    }
+
+    /// White at the design's alpha, for SceneKit.
+    static func white(_ a: CGFloat) -> UIColor {
+        UIColor(white: 1, alpha: linearAlpha(a))
+    }
 }
 
 /// Geometry builders shared by the live AR overlay and the 3D view.
@@ -177,9 +188,9 @@ enum SceneGeometry {
         format.scale = 1
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
-            UIColor(white: 1, alpha: 0.07).setFill()
+            Palette.white(0.07).setFill()
             context.fill(CGRect(origin: .zero, size: size))
-            UIColor(white: 1, alpha: 0.32).setFill()
+            Palette.white(0.30).setFill()
             context.fill(CGRect(x: 0, y: 0, width: size.width, height: 2))
             context.fill(CGRect(x: 0, y: 0, width: 2, height: size.height))
         }
@@ -202,7 +213,7 @@ enum SceneGeometry {
             (SIMD2(-h, -h), SIMD2(h, -h)), (SIMD2(h, -h), SIMD2(h, h)), (SIMD2(h, h), SIMD2(-h, h)), (SIMD2(-h, h), SIMD2(-h, -h)),
             (SIMD2(0, -reach), SIMD2(0, reach)), (SIMD2(-reach, 0), SIMD2(reach, 0))
         ]
-        let shadow = SCNNode(geometry: strokes(square, width: 3.2, color: UIColor(white: 0, alpha: 0.35)))
+        let shadow = SCNNode(geometry: strokes(square, width: 3.2, color: UIColor(white: 0, alpha: 0.5)))
         shadow.renderingOrder = 900
         let box = SCNNode(geometry: strokes(square, width: 1.5, color: .white))
         box.renderingOrder = 901
@@ -235,7 +246,7 @@ enum SceneGeometry {
         format.scale = 3
         format.opaque = false
         return UIGraphicsImageRenderer(size: size, format: format).image { _ in
-            UIColor(red: 0.063, green: 0.071, blue: 0.086, alpha: 0.72).setFill()
+            UIColor(red: 0.063, green: 0.071, blue: 0.086, alpha: 0.86).setFill()
             UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 8).fill()
             titleText.draw(at: CGPoint(x: 7, y: (size.height - titleSize.height) / 2))
             if !detail.isEmpty {
@@ -261,7 +272,8 @@ enum SceneGeometry {
         let root = SCNNode()
         root.addChildNode(SCNNode(geometry: lines(segments, color: color)))
         let fill = triangles(vertices: c, indices: [0, 1, 2, 0, 2, 3])
-        fill.materials = [flatMaterial(recording ? Palette.tally.withAlphaComponent(0.2) : UIColor(white: 1, alpha: 0.12), writesDepth: false)]
+        fill.materials = [flatMaterial(recording ? Palette.tally.withAlphaComponent(Palette.linearAlpha(0.2)) : Palette.white(0.12),
+                                       writesDepth: false)]
         root.addChildNode(SCNNode(geometry: fill))
         let dot = SCNSphere(radius: CGFloat(depth * 0.06))
         dot.segmentCount = 12
@@ -317,8 +329,8 @@ enum SceneGeometry {
             if i % 2 == 0 { major += line } else { minor += line }
         }
         let root = SCNNode()
-        root.addChildNode(SCNNode(geometry: lines(minor, color: UIColor(white: 1, alpha: 0.05), writesDepth: false)))
-        root.addChildNode(SCNNode(geometry: lines(major, color: UIColor(white: 1, alpha: 0.11), writesDepth: false)))
+        root.addChildNode(SCNNode(geometry: lines(minor, color: Palette.white(0.06), writesDepth: false)))
+        root.addChildNode(SCNNode(geometry: lines(major, color: Palette.white(0.12), writesDepth: false)))
         return root
     }
 

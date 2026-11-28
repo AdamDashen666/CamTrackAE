@@ -54,10 +54,7 @@ struct CaptureScreen: View {
 
     var body: some View {
         GeometryReader { geo in
-            let insets = geo.safeAreaInsets
-            let notch = max(insets.leading, insets.trailing) > 30 || insets.top > 40
-            let layout = CaptureLayout(size: geo.size, formatAspect: capture.formatAspect,
-                                       islandOnLeft: Self.islandOnLeft(), notch: notch)
+            let layout = makeLayout(geo.size)
             ZStack(alignment: .topLeading) {
                 Color.black
                 if mode3D {
@@ -75,8 +72,9 @@ struct CaptureScreen: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear { layoutChanged(layout) }
-            .onChange(of: geo.size) { _ in layoutChanged(layout) }
-            .onChange(of: capture.formatAspect) { _ in layoutChanged(layout) }
+            // Rebuild the layout from the new value: the captured `layout` may still be the one from before the change.
+            .onChange(of: geo.size) { newSize in layoutChanged(makeLayout(newSize)) }
+            .onChange(of: capture.formatAspect) { _ in layoutChanged(makeLayout(geo.size)) }
         }
         .ignoresSafeArea()
         .statusBarHidden(true)
@@ -110,7 +108,7 @@ struct CaptureScreen: View {
             if ARCaptureController.isSupported {
                 ARViewContainer(controller: capture)
             } else {
-                SimulatedFeed()
+                SimulatedFeed(compact: mode3D)
             }
             Color.clear
                 .contentShape(Rectangle())
@@ -294,6 +292,19 @@ struct CaptureScreen: View {
 
     private static var windowScene: UIWindowScene? {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+
+    /// The window's safe area (a GeometryReader that ignores the safe area reports zero insets).
+    private static var windowInsets: UIEdgeInsets {
+        guard let scene = windowScene else { return .zero }
+        let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+        return window?.safeAreaInsets ?? .zero
+    }
+
+    private func makeLayout(_ size: CGSize) -> CaptureLayout {
+        let insets = Self.windowInsets
+        let notch = max(insets.left, insets.right) > 30 || insets.top > 40
+        return CaptureLayout(size: size, formatAspect: capture.formatAspect, islandOnLeft: Self.islandOnLeft(), notch: notch)
     }
 
     /// In landscape-right the Dynamic Island is on the left.

@@ -379,7 +379,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
             if !piece.vertices.isEmpty, piece.triangles.count >= 3 {
                 node.addChildNode(SCNNode(geometry: SceneGeometry.planeFill(vertices: piece.vertices, triangles: piece.triangles)))
             }
-            if let edge = SceneGeometry.loop(piece.boundary, color: UIColor(white: 1, alpha: 0.72)) {
+            if let edge = SceneGeometry.loop(piece.boundary, color: Palette.white(0.72)) {
                 node.addChildNode(SCNNode(geometry: edge))
             }
             planesRoot.addChildNode(node)
@@ -398,7 +398,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
             let geometry = SceneGeometry.triangles(vertices: piece.vertices, normals: piece.normals, indices: piece.triangles)
             let fill = SCNMaterial()
             fill.lightingModel = .lambert
-            fill.diffuse.contents = Palette.mesh.withAlphaComponent(0.26)
+            fill.diffuse.contents = Palette.mesh.withAlphaComponent(Palette.linearAlpha(0.24))
             fill.emission.contents = UIColor.black
             fill.isDoubleSided = true
             fill.writesToDepthBuffer = false
@@ -406,7 +406,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
             let node = SCNNode(geometry: geometry)
             node.simdTransform = piece.transform
             if let wireGeometry = geometry.copy() as? SCNGeometry {
-                let wire = SceneGeometry.flatMaterial(UIColor(white: 1, alpha: 0.1), writesDepth: false)
+                let wire = SceneGeometry.flatMaterial(Palette.white(0.16), writesDepth: false)
                 wire.fillMode = .lines
                 wireGeometry.materials = [wire]
                 node.addChildNode(SCNNode(geometry: wireGeometry))
@@ -419,7 +419,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
                     let k = max(0, 1 - elapsed / duration)
                     let material = target.geometry?.firstMaterial
                     material?.emission.contents = UIColor(red: 0.19 * k, green: 0.82 * k, blue: 0.35 * k, alpha: 1)
-                    material?.diffuse.contents = Palette.mesh.withAlphaComponent(0.26 + 0.34 * k)
+                    material?.diffuse.contents = Palette.mesh.withAlphaComponent(Palette.linearAlpha(0.24 + 0.3 * k))
                 })
             }
         }

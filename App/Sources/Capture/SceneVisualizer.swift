@@ -102,7 +102,7 @@ final class SceneVisualizer: NSObject, ARSCNViewDelegate {
         if geometry.vertices.count >= 3, triangles.count >= 3 {
             node.addChildNode(SCNNode(geometry: SceneGeometry.planeFill(vertices: geometry.vertices, triangles: triangles)))
         }
-        if let edge = SceneGeometry.loop(geometry.boundaryVertices, color: UIColor(white: 1, alpha: 0.78)) {
+        if let edge = SceneGeometry.loop(geometry.boundaryVertices, color: Palette.white(0.78)) {
             node.addChildNode(SCNNode(geometry: edge))
         }
     }

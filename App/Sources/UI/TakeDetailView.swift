@@ -1,5 +1,6 @@
 import AVKit
 import SwiftUI
+import UIKit
 
 struct TakeDetailView: View {
     let take: TakeSummary
@@ -16,6 +17,7 @@ struct TakeDetailView: View {
     @State private var busy = false
     @State private var shareItem: ShareItem?
     @State private var player: AVPlayer?
+    @State private var isPlaying = false
     @State private var timeObserver: Any?
     @State private var confirmDelete = false
     @State private var regenerateGeneration = 0
@@ -130,7 +132,28 @@ struct TakeDetailView: View {
                 Scene3DContainer(controller: replay.viewer)
                     .accessibilityIdentifier("hero3DView")
             } else if let player = player {
-                VideoPlayer(player: player)
+                // A plain player surface: the system VideoPlayer swallows taps meant for the controls drawn over it.
+                PlayerSurface(player: player)
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { togglePlay() }
+                if !isPlaying {
+                    Button {
+                        togglePlay()
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundColor(.white)
+                            .offset(x: 2)
+                            .frame(width: 54, height: 54)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .glass(Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityLabel("播放")
+                    .accessibilityIdentifier("playVideo")
+                }
             }
             GlassSegments(items: [SegmentItem(value: false, title: "视频", id: "hero-video"),
                                   SegmentItem(value: true, title: "3D", id: "hero-3d")],
@@ -149,6 +172,8 @@ struct TakeDetailView: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 10).fill(Theme.labelBackground))
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("heroLegend")
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .allowsHitTesting(false)
@@ -361,6 +386,7 @@ struct TakeDetailView: View {
         replay.viewer.setActive(on)
         if on {
             player?.pause()
+            isPlaying = false
             replay.show(frame: frameIndex)
         }
     }
@@ -369,6 +395,8 @@ struct TakeDetailView: View {
         let fps = max(1, take.fps)
         let interval = CMTime(value: 1, timescale: CMTimeScale(min(30, fps)))
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            let playing = player.rate != 0
+            if playing != isPlaying { isPlaying = playing }
             guard !scrubbing, time.isNumeric else { return }
             let index = Int((time.seconds * Double(fps)).rounded(.down))
             let clamped = min(max(0, index), frameCount - 1)
@@ -376,9 +404,25 @@ struct TakeDetailView: View {
         }
     }
 
+    private func togglePlay() {
+        guard let player = player else { return }
+        if player.rate != 0 {
+            player.pause()
+            isPlaying = false
+            return
+        }
+        if let item = player.currentItem, item.duration.isNumeric,
+           player.currentTime().seconds >= item.duration.seconds - 0.05 {
+            player.seek(to: .zero)
+        }
+        player.play()
+        isPlaying = true
+    }
+
     private func seek(to index: Int) {
         guard let player = player else { return }
         player.pause()
+        isPlaying = false
         let time = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(max(1, take.fps)))
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
     }
@@ -433,6 +477,30 @@ struct TakeDetailView: View {
                     statusOK = false
                 }
             }
+        }
+    }
+}
+
+/// Shows an AVPlayer's picture without any system controls.
+struct PlayerSurface: UIViewRepresentable {
+    let player: AVPlayer
+
+    final class SurfaceView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    func makeUIView(context: Context) -> SurfaceView {
+        let view = SurfaceView()
+        view.backgroundColor = .black
+        view.playerLayer.videoGravity = .resizeAspect
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: SurfaceView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
         }
     }
 }

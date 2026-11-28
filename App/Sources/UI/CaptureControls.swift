@@ -220,6 +220,7 @@ struct ValueRail: View {
         .accessibilityIdentifier(id)
     }
 
+    /// The glass goes outside the button: glass inside a button's label stops it from receiving taps on iOS 26.
     private var modeButton: some View {
         Button(action: toggle3D) {
             Text("3D")
@@ -227,17 +228,19 @@ struct ValueRail: View {
                 .foregroundColor(mode3D ? .black : Theme.ink)
                 .frame(width: 52, height: 52)
                 .background(Circle().fill(mode3D ? Theme.ink : Color.clear))
-                .glass(Circle())
-                .overlay(alignment: .topTrailing) {
-                    if capture.scanState != .idle {
-                        Circle().fill(Theme.points).frame(width: 10, height: 10)
-                            .overlay(Circle().stroke(Color.black, lineWidth: 2))
-                            .offset(x: -3, y: 3)
-                            .accessibilityIdentifier("scanDot")
-                    }
-                }
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .glass(Circle())
+        .overlay(alignment: .topTrailing) {
+            if capture.scanState != .idle {
+                Circle().fill(Theme.points).frame(width: 10, height: 10)
+                    .overlay(Circle().stroke(Color.black, lineWidth: 2))
+                    .offset(x: -3, y: 3)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("scanDot")
+            }
+        }
         .accessibilityLabel(mode3D ? "回到画面" : "3D 视图")
         .accessibilityIdentifier("mode3D")
     }
@@ -705,6 +708,8 @@ struct ToastView: View {
 
 /// Stand-in for the camera picture when ARKit is unavailable (simulator).
 struct SimulatedFeed: View {
+    var compact = false
+
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.20, green: 0.19, blue: 0.18), Color(red: 0.11, green: 0.11, blue: 0.12)],
@@ -726,15 +731,17 @@ struct SimulatedFeed: View {
                 }
                 context.stroke(lines, with: .color(Color.white.opacity(0.07)), lineWidth: 1)
             }
-            VStack {
-                Spacer()
-                Text("模拟器没有相机：这里是演示场景，3D 视图和扫描可以试用")
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.ink3)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 56)
-                    .accessibilityIdentifier("arUnsupported")
+            if !compact {
+                VStack {
+                    Text("模拟器没有相机：这里是演示场景，3D 视图和扫描可以试用")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.ink3)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 90)
+                        .padding(.top, 84)
+                        .accessibilityIdentifier("arUnsupported")
+                    Spacer()
+                }
             }
         }
         .allowsHitTesting(false)

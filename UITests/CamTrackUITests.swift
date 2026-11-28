@@ -99,6 +99,11 @@ final class CamTrackUITests: UITestCase {
         snap("02-detail")
 
         app.buttons["hero-3d"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["heroLegend"].waitForExistence(timeout: 5), "the 3D replay should open")
+        let scrubber = app.descendants(matching: .any)["scrubber"]
+        if scrubber.waitForExistence(timeout: 2) {
+            scrubber.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).tap()
+        }
         sleep(2)
         snap("03-detail-3d")
 

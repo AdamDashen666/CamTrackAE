@@ -226,7 +226,7 @@ struct TakeRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(Self.time(take.createdAt)).font(.system(size: 16, weight: .semibold))
                     if take.isDemo {
-                        Text("测试素材，用于检查 AE 导入").font(.system(size: 12, weight: .medium)).foregroundColor(Theme.ink2).lineLimit(1)
+                        Text("测试素材").font(.system(size: 12, weight: .medium)).foregroundColor(Theme.ink2).lineLimit(1)
                     }
                 }
                 HStack(spacing: 8) {
