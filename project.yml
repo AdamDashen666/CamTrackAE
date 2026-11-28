@@ -44,9 +44,9 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSCameraUsageDescription: "需要使用相机录制视频，并用 ARKit 跟踪摄像机的位置和朝向。"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "需要使用麦克风录制视频的同期声。"
-        # 让素材出现在“文件”App →“我的 iPhone”→ CamTrack，也能用爱思助手/iTunes 文件共享导出
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        # 生成的 Info.plist 会和这个文件合并：里面是 INFOPLIST_KEY_ 不支持的键
+        #（UIFileSharingEnabled / LSSupportsOpeningDocumentsInPlace：素材出现在“文件”App 和爱思助手文件共享里）
+        INFOPLIST_FILE: Config/Info-iOS.plist
         CODE_SIGN_IDENTITY: ""
 
   AppTests-iOS:

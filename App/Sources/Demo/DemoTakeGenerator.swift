@@ -115,15 +115,19 @@ enum DemoTakeGenerator {
         let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
         let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
         let lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        // Checkerboard of 40 px cells, filled run by run (per-pixel loops are very slow in Debug builds).
         for y in 0..<height {
-            let row = luma + y * lumaStride
-            for x in 0..<width {
-                row[x] = ((x / 40 + y / 40) % 2 == 0) ? 58 : 84
+            let row = yRaw + y * lumaStride
+            var x = 0
+            while x < width {
+                let run = min(40, width - x)
+                memset(row + x, ((x / 40 + y / 40) % 2 == 0) ? 58 : 84, run)
+                x += run
             }
         }
         // Marks the sensor's top edge, so the delivered orientation is visible in the video.
         for y in 6..<12 {
-            for x in 40..<160 { luma[y * lumaStride + x] = 200 }
+            memset(yRaw + y * lumaStride + 40, 200, 120)
         }
         let camera = cameraTransform(frame: i)
         for p in points {
