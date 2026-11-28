@@ -1,12 +1,14 @@
 import Combine
 import Foundation
 import simd
+import UIKit
 
 /// Loads a recorded take (camera path, markers, planes, feature points, scene mesh) into a 3D model,
 /// and moves the phone along the path when the detail page's ribbon is scrubbed.
 final class TakeReplay: ObservableObject {
     let model = Scene3DModel()
-    private(set) lazy var viewer = Scene3DController(model: model, allowsFollow: false, initialMode: .orbit)
+    private(set) lazy var viewer = Scene3DController(model: model, allowsFollow: false, initialMode: .orbit,
+                                                     background: UIColor(red: 0.110, green: 0.110, blue: 0.118, alpha: 1))
     @Published private(set) var info: TakeInfo?
     @Published private(set) var pointCount = 0
     @Published private(set) var loading = false

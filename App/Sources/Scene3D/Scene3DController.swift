@@ -88,9 +88,12 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
         var eye = SIMD3<Float>(0, 0, 0)
     }
 
-    init(model: Scene3DModel, allowsFollow: Bool, initialMode: Mode) {
+    private let background: UIColor
+
+    init(model: Scene3DModel, allowsFollow: Bool, initialMode: Mode, background: UIColor = .black) {
         self.model = model
         self.allowsFollow = allowsFollow
+        self.background = background
         let start = allowsFollow ? initialMode : (initialMode == .follow ? .orbit : initialMode)
         mode = start
         shared = Shared(mode: start)
@@ -99,7 +102,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
 
     private func makeView() -> SCNView {
         let v = SCNView(frame: .zero, options: nil)
-        v.backgroundColor = .black
+        v.backgroundColor = background
         v.antialiasingMode = .multisampling4X
         v.preferredFramesPerSecond = 60
         v.allowsCameraControl = false
@@ -122,7 +125,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
     }
 
     private func buildScene() {
-        scene.background.contents = UIColor.black
+        scene.background.contents = background
         let camera = SCNCamera()
         camera.zNear = 0.02
         camera.zFar = 400

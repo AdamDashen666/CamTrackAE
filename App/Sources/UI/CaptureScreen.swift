@@ -193,7 +193,9 @@ private struct CaptureCanvas: View {
                 .padding(.bottom, l.landscape ? 15 : 210)
                 .frame(width: full.width, height: full.height, alignment: .bottomLeading)
         } else {
-            Legend3DView(capture: capture, compact: !l.landscape)
+            // Portrait: only the strip left of the small picture (8 pt clear of it).
+            Legend3DView(capture: capture)
+                .frame(maxWidth: l.landscape ? .infinity : max(150, l.pip.minX - 14 - 8), alignment: .leading)
                 .padding(.leading, l.landscape ? 142 : 14)
                 .padding(.top, l.landscape ? 56 : 140)
                 .frame(width: full.width, height: full.height, alignment: .topLeading)

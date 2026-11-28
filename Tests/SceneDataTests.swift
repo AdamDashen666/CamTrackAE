@@ -154,4 +154,11 @@ final class SceneDataTests: XCTestCase {
         let without = try MockAE.run(AEScriptBuilder.script(info: info, options: options), videoWidth: info.videoWidth, videoHeight: info.videoHeight)
         XCTAssertNil(without.layers.first { $0["name"] as? String == "SceneMesh" })
     }
+
+    func testLegendShortensLargePointCounts() {
+        XCTAssertEqual(Legend3DView.countText(9_999, short: true), 9_999.formatted())
+        XCTAssertEqual(Legend3DView.countText(123_456, short: false), 123_456.formatted())
+        XCTAssertEqual(Legend3DView.countText(123_456, short: true), "12.3万")
+        XCTAssertEqual(Legend3DView.countText(150_000, short: true), "15.0万")
+    }
 }

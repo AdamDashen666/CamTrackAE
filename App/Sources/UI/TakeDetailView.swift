@@ -130,6 +130,12 @@ struct TakeDetailView: View {
             Theme.raised
             if hero3D {
                 Scene3DContainer(controller: replay.viewer)
+                    .background(GeometryReader { g in
+                        // The 3D view needs its height to keep marker labels at their size on screen.
+                        Color.clear
+                            .onAppear { replay.viewer.setLayout(viewSize: g.size, viewfinder: CGRect(origin: .zero, size: g.size)) }
+                            .onChange(of: g.size) { s in replay.viewer.setLayout(viewSize: s, viewfinder: CGRect(origin: .zero, size: s)) }
+                    })
                     .accessibilityIdentifier("hero3DView")
             } else if let player = player {
                 // A plain player surface: the system VideoPlayer swallows taps meant for the controls drawn over it.

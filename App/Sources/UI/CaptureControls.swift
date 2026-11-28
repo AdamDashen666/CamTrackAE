@@ -548,60 +548,90 @@ struct ReadoutView: View {
 }
 
 /// 3D view legend: point count and either planes and markers, or (once a scan exists) mesh area and coverage.
+/// Shows the roomiest variant that fits the width it is offered (in portrait: the strip left of the small picture).
 struct Legend3DView: View {
     @ObservedObject var capture: ARCaptureController
-    let compact: Bool
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            row(Style(font: 14, padding: 12, spacing: 6, icons: true, short: false))
+            row(Style(font: 13, padding: 9, spacing: 5, icons: true, short: false))
+            row(Style(font: 12, padding: 7, spacing: 4, icons: false, short: false))
+            row(Style(font: 12, padding: 6, spacing: 3, icons: false, short: true))
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("legend3D")
+    }
+
+    private struct Style {
+        let font: CGFloat
+        let padding: CGFloat
+        let spacing: CGFloat
+        /// Shape swatches before 平面 / 标记 / 网格 (the green point swatch always stays).
+        let icons: Bool
+        /// Point counts from 10 000 up as “12.3万”.
+        let short: Bool
+    }
+
+    private func row(_ s: Style) -> some View {
         HStack(spacing: 0) {
-            cell {
+            cell(s) {
                 RoundedRectangle(cornerRadius: 2).fill(Theme.points).frame(width: 7, height: 7)
                 Text("跟踪点")
-                Text(capture.pointCount.formatted()).fontWeight(.semibold).foregroundColor(Theme.ink)
+                Text(Self.countText(capture.pointCount, short: s.short)).fontWeight(.semibold).foregroundColor(Theme.ink)
             }
             if capture.scanState == .idle {
                 divider
-                cell {
-                    Rectangle().strokeBorder(Color.white.opacity(0.8), lineWidth: 1.3).frame(width: 11, height: 8)
+                cell(s) {
+                    if s.icons {
+                        Rectangle().strokeBorder(Color.white.opacity(0.8), lineWidth: 1.3).frame(width: 11, height: 8)
+                    }
                     Text("平面")
                     Text("\(capture.planeCount)").fontWeight(.semibold).foregroundColor(Theme.ink)
                 }
                 divider
-                cell {
-                    Rectangle().strokeBorder(Color.white, lineWidth: 1.4).frame(width: 9, height: 9)
+                cell(s) {
+                    if s.icons {
+                        Rectangle().strokeBorder(Color.white, lineWidth: 1.4).frame(width: 9, height: 9)
+                    }
                     Text("标记")
                     Text("\(capture.markers.count)").fontWeight(.semibold).foregroundColor(Theme.ink)
                 }
             } else {
                 if capture.hasLiDAR || capture.isSimulated {
                     divider
-                    cell {
-                        Triangle().fill(Color(red: 0.84, green: 0.86, blue: 0.9).opacity(0.55)).frame(width: 10, height: 9)
+                    cell(s) {
+                        if s.icons {
+                            Triangle().fill(Color(red: 0.84, green: 0.86, blue: 0.9).opacity(0.55)).frame(width: 10, height: 9)
+                        }
                         Text("网格")
                         Text(String(format: "%.1f", capture.meshArea)).fontWeight(.semibold).foregroundColor(Theme.ink)
                         Text("m²")
                     }
                 }
                 divider
-                cell {
+                cell(s) {
                     Text("覆盖")
                     Text("\(Int((capture.scanCoverage * 100).rounded()))%").fontWeight(.semibold).foregroundColor(Theme.ink)
                 }
             }
         }
-        .font(Theme.hud(compact ? 13 : 14, .medium))
+        .font(Theme.hud(s.font, .medium))
         .foregroundColor(Theme.ink2)
         .frame(height: 34)
         .glass(cornerRadius: 17)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("legend3D")
+    }
+
+    static func countText(_ n: Int, short: Bool) -> String {
+        guard short, n >= 10_000 else { return n.formatted() }
+        return String(format: "%.1f万", Double(n) / 10_000)
     }
 
     private var divider: some View { Rectangle().fill(Theme.hair).frame(width: 1) }
 
-    private func cell<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: compact ? 5 : 6) { content() }
-            .padding(.horizontal, compact ? 9 : 12)
+    private func cell<Content: View>(_ s: Style, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: s.spacing) { content() }
+            .padding(.horizontal, s.padding)
             .fixedSize()
     }
 

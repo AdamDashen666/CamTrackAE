@@ -16,3 +16,15 @@
 - CI 偶发：UI 测试启动时 xcodebuild 被 SIGKILL（exit 137，“Failed to send signal 19”），`gh run rerun <id> --failed` 即可。
 - Debug 构建里逐像素的 Swift 循环极慢（模拟器上 640×480×60 帧要 40 秒）；测试素材渲染要整段 memset。
 - CI 模拟器很忙时编码器启动能卡十几秒：离线写入（realTime=false）必须一直等 isReadyForMoreMediaData，不能按超时丢帧。
+
+## SwiftUI / SceneKit 的坑（都在 CI 上踩过）
+- body 里不要读 UIKit 布局状态（例如 `UIWindow.safeAreaInsets`）：会出 “AttributeGraph: cycle detected”，
+  之后那个视图不再更新（状态、旋转、发布的数据都不生效）。CI 的 `ios-logs/*-stdout.log` 里能搜到这句。
+  `GeometryReader` 加了 `.ignoresSafeArea()` 后 `safeAreaInsets` 是 0；拍摄页用屏幕长宽比判断刘海/灵动岛。
+- iOS 26 的 `glassEffect`：加在 Button 的 label 里面、或者放在 ScrollView 里时，按钮收不到点按（点按穿透到下层视图）。
+  玻璃加在按钮外层的容器上；ScrollView 里的按钮用普通半透明底。
+- SwiftUI 的 `VideoPlayer` 会吞掉叠在它上面的按钮点按，详情页用 AVPlayerLayer 自己做播放面（`PlayerSurface`）。
+- SceneKit 在线性空间混合，半透明的白色叠加会比设计亮很多：用 `Palette.linearAlpha` / `Palette.white` 换算透明度。
+- UI 测试失败时，CI 导出的 `ios-screenshots/test-attachments/` 里有 “Complete Issue Description.txt”（失败原因）、
+  界面层级 dump 和整段录屏 mp4（用 ffmpeg 抽帧拼图看），`manifest.json` 对应到每个测试。
+- 模拟器没有 ARKit：`ARCaptureController` 自动进入演示模式（`SimulatedRoom`），界面测试靠它截拍摄页、3D 和扫描。
