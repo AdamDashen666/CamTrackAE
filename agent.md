@@ -34,7 +34,7 @@ iPhone/iPad App：ARKit 世界跟踪 + 录视频（最高 4K30 / HD60），逐�
 - UI 测试按 accessibilityIdentifier 找控件（`UITests/CamTrackUITests.swift`），改控件的 identifier 要同步改测试。
 
 ## 状态
-- 新界面（按用户确认的 HTML Demo 第四版）已实现，CI 全部通过（run RUN_ID），未签名 IPA 已交付。
+- 新界面（按用户确认的 HTML Demo 第四版）已实现，CI 全部通过（run 46192589741），未签名 IPA 已交付。
 - 未验证（需要真机）：ARKit 录制、帧率锁定（24/25/48/50）、曝光锁定、音频同步、扫描（网格、覆盖率、扫描后关重建是否卡顿、
   4K 格式下能否开重建）、准星射线检测和平面分类名、AE 2024+ 导入 OBJ 网格的位置和比例（脚本假设 1 单位 = 1 像素，Orientation 180,0,0）。
 
