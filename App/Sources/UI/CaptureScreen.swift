@@ -60,12 +60,16 @@ private struct CaptureCanvas: View {
     @EnvironmentObject private var store: SettingsStore
     @EnvironmentObject private var library: TakeLibrary
     @ObservedObject var capture: ARCaptureController
-    @ObservedObject var viewer: Scene3DController
+    /// Not observed here: the 3D layer and the preset bar observe it themselves.
+    let viewer: Scene3DController
     let size: CGSize
     @State private var mode3D = false
     @State private var showPanel = false
     @State private var showLibrary = false
     @State private var hinted3D = false
+    /// Which side the Dynamic Island is on, read from the window scene outside of layout (reading UIKit
+    /// layout state while SwiftUI computes the body caused an AttributeGraph cycle that froze this view).
+    @State private var islandOnLeft = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -95,9 +99,13 @@ private struct CaptureCanvas: View {
         .onAppear {
             capture.start(with: store.settings)
             UIApplication.shared.isIdleTimerDisabled = true
+            refreshOrientation()
             layoutChanged(layout)
         }
-        .onChange(of: size) { newSize in layoutChanged(makeLayout(newSize)) }
+        .onChange(of: size) { newSize in
+            refreshOrientation()
+            layoutChanged(makeLayout(newSize))
+        }
         .onChange(of: capture.formatAspect) { _ in layoutChanged(makeLayout(size)) }
         .onChange(of: store.settings) { newValue in
             capture.apply(settings: newValue)
@@ -263,7 +271,7 @@ private struct CaptureCanvas: View {
 
     private var libraryThumbnail: UIImage? {
         guard let take = library.takes.first else { return nil }
-        return UIImage(contentsOfFile: TakeStorage.directory(for: take.name).appendingPathComponent(TakeStorage.thumbFileName).path)
+        return ThumbnailCache.image(for: take.name)
     }
 
     private func openPanel() {
@@ -306,22 +314,19 @@ private struct CaptureCanvas: View {
         UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
     }
 
-    /// The window's safe area (a GeometryReader that ignores the safe area reports zero insets).
-    private static var windowInsets: UIEdgeInsets {
-        guard let scene = windowScene else { return .zero }
-        let window = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
-        return window?.safeAreaInsets ?? .zero
-    }
-
+    /// Pure function of the size (no UIKit layout reads while the body is computed). iPhones with a notch or
+    /// Dynamic Island are the tall ones (about 19.5:9); the iPhone SE (16:9) and iPads have no sensor housing.
     private func makeLayout(_ size: CGSize) -> CaptureLayout {
-        let insets = Self.windowInsets
-        let notch = max(insets.left, insets.right) > 30 || insets.top > 40
-        return CaptureLayout(size: size, formatAspect: capture.formatAspect, islandOnLeft: Self.islandOnLeft(), notch: notch)
+        let long = max(size.width, size.height)
+        let short = max(1, min(size.width, size.height))
+        let notch = UIDevice.current.userInterfaceIdiom == .phone && long / short > 2.0
+        return CaptureLayout(size: size, formatAspect: capture.formatAspect, islandOnLeft: islandOnLeft, notch: notch)
     }
 
-    /// In landscape-right the Dynamic Island is on the left.
-    private static func islandOnLeft() -> Bool {
-        windowScene?.interfaceOrientation == .landscapeRight
+    /// In landscape-right the Dynamic Island is on the left. Called from onAppear / onChange only.
+    private func refreshOrientation() {
+        let left = Self.windowScene?.interfaceOrientation == .landscapeRight
+        if left != islandOnLeft { islandOnLeft = left }
     }
 
     private static func interfaceRotation() -> DisplayRotation {
@@ -367,6 +372,19 @@ private struct Viewer3DLayer: View {
             p.addRect(hole)
             return p
         }
+    }
+}
+
+/// Decoded take thumbnails (the capture screen re-renders often; decode each JPEG once). Main thread only.
+enum ThumbnailCache {
+    private static var images: [String: UIImage] = [:]
+
+    static func image(for takeName: String) -> UIImage? {
+        if let hit = images[takeName] { return hit }
+        let url = TakeStorage.directory(for: takeName).appendingPathComponent(TakeStorage.thumbFileName)
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        images[takeName] = image
+        return image
     }
 }
 

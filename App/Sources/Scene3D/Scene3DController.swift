@@ -107,8 +107,9 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
         v.scene = scene
         v.pointOfView = cameraNode
         v.delegate = self
-        v.rendersContinuously = true
-        v.isPlaying = true
+        // Paused until shown (setActive), so the hidden 3D view costs nothing.
+        v.rendersContinuously = false
+        v.isPlaying = false
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.maximumNumberOfTouches = 1
