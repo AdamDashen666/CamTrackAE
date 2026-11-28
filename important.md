@@ -25,6 +25,9 @@
   玻璃加在按钮外层的容器上；ScrollView 里的按钮用普通半透明底。
 - SwiftUI 的 `VideoPlayer` 会吞掉叠在它上面的按钮点按，详情页用 AVPlayerLayer 自己做播放面（`PlayerSurface`）。
 - SceneKit 在线性空间混合，半透明的白色叠加会比设计亮很多：用 `Palette.linearAlpha` / `Palette.white` 换算透明度。
-- UI 测试失败时，CI 导出的 `ios-screenshots/test-attachments/` 里有 “Complete Issue Description.txt”（失败原因）、
-  界面层级 dump 和整段录屏 mp4（用 ffmpeg 抽帧拼图看），`manifest.json` 对应到每个测试。
+- SCNView 默认把场景里每个节点都列成无障碍元素（层级 dump 里的 `marker:Null_01`、`label`…），XCUITest 的每次查询都要遍历：
+  几个 3D 视图同时挂着时，一次查询能卡几分钟。所有 SCNView 都设 `isAccessibilityElement = true`，整体当一个元素。
+- CI 上两台模拟器并行跑界面测试，很忙时 XCUITest 读一次界面要好几秒（录屏里 App 早已更新）：等待一律给 20 秒，不要写 5 秒。
+- UI 测试失败时：失败原因在 `ios-logs/test-failures.txt`（workflow 从 xcresult 取出）；`ios-screenshots/test-attachments/`
+  里有界面层级 dump 和整段录屏 mp4（用 ffmpeg 抽帧拼图看），`manifest.json` 对应到每个测试。
 - 模拟器没有 ARKit：`ARCaptureController` 自动进入演示模式（`SimulatedRoom`），界面测试靠它截拍摄页、3D 和扫描。

@@ -2,6 +2,8 @@ import XCTest
 
 /// In the simulator ARKit is unavailable, so the capture screen shows a simulated room (recording disabled);
 /// in UI-testing mode the app also generates two demo takes, which the library tests open and export.
+/// Waits are generous (20 s): on a busy CI runner one read of the UI can take several seconds,
+/// although the app itself updates at once (checked in the screen recordings). A wait returns as soon as it holds.
 final class CamTrackUITests: UITestCase {
     override func tearDownWithError() throws {
         XCUIDevice.shared.orientation = .portrait
@@ -17,24 +19,24 @@ final class CamTrackUITests: UITestCase {
         snap("01-capture")
 
         let count = app.staticTexts["markerCount"]
-        XCTAssertTrue(count.waitForExistence(timeout: 5))
+        XCTAssertTrue(count.waitForExistence(timeout: 20))
         let before = Int(count.label) ?? 0
         app.buttons["addMarker"].tap()
         expectation(for: NSPredicate(format: "label == %@", "\(before + 1)"), evaluatedWith: count)
-        waitForExpectations(timeout: 5)
+        waitForExpectations(timeout: 20)
         app.buttons["undoMarker"].tap()
         expectation(for: NSPredicate(format: "label == %@", "\(before)"), evaluatedWith: count)
-        waitForExpectations(timeout: 5)
+        waitForExpectations(timeout: 20)
 
         app.buttons["openSettings"].tap()
-        XCTAssertTrue(app.buttons["panelDone"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["panelDone"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["fps-30"].exists)
         snap("02-panel")
         app.buttons["panelDone"].tap()
 
         app.buttons["mode3D"].tap()
         let scan = app.buttons["scanButton"]
-        XCTAssertTrue(scan.waitForExistence(timeout: 5), "in the 3D view the big button scans")
+        XCTAssertTrue(scan.waitForExistence(timeout: 20), "in the 3D view the big button scans")
         sleep(1)
         snap("03-3d-follow")
         app.buttons["preset-orbit"].tap()
@@ -50,12 +52,12 @@ final class CamTrackUITests: UITestCase {
         snap("06-scanning")
         scan.tap()
         let back = app.buttons["scanBack"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertTrue(back.waitForExistence(timeout: 20))
         app.buttons["preset-orbit"].tap()
         sleep(1)
         snap("07-scanned")
         back.tap()
-        XCTAssertTrue(app.buttons["recordButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["recordButton"].waitForExistence(timeout: 20))
         sleep(1)
         snap("08-after-scan")
     }
@@ -67,16 +69,16 @@ final class CamTrackUITests: UITestCase {
         sleep(1)
         snap("01-landscape")
         app.buttons["mode3D"].tap()
-        XCTAssertTrue(app.buttons["scanButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scanButton"].waitForExistence(timeout: 20))
         sleep(1)
         snap("02-landscape-3d")
         app.buttons["preset-orbit"].tap()
         sleep(1)
         snap("03-landscape-orbit")
         app.buttons["mode3D"].tap()
-        XCTAssertTrue(app.buttons["recordButton"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["recordButton"].waitForExistence(timeout: 20))
         app.buttons["openSettings"].tap()
-        XCTAssertTrue(app.buttons["panelDone"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["panelDone"].waitForExistence(timeout: 20))
         sleep(1)
         snap("04-landscape-panel")
         app.buttons["panelDone"].tap()
@@ -99,26 +101,26 @@ final class CamTrackUITests: UITestCase {
         snap("02-detail")
 
         app.buttons["hero-3d"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["heroLegend"].waitForExistence(timeout: 5), "the 3D replay should open")
+        XCTAssertTrue(app.descendants(matching: .any)["heroLegend"].waitForExistence(timeout: 20), "the 3D replay should open")
         let scrubber = app.descendants(matching: .any)["scrubber"]
-        XCTAssertTrue(scrubber.waitForExistence(timeout: 10), "the tracking ribbon should be on the detail page")
+        XCTAssertTrue(scrubber.waitForExistence(timeout: 20), "the tracking ribbon should be on the detail page")
         scrubber.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).tap()
         sleep(2)
         snap("03-detail-3d")
 
         let ppm = app.buttons["ppm-1000"]
-        XCTAssertTrue(ppm.waitForExistence(timeout: 5))
+        XCTAssertTrue(ppm.waitForExistence(timeout: 20))
         app.swipeUp()
         ppm.tap()
         let status = app.staticTexts["exportStatus"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.waitForExistence(timeout: 20))
         expectation(for: NSPredicate(format: "label CONTAINS %@", "重新生成"), evaluatedWith: status)
         waitForExpectations(timeout: 60)
         app.swipeUp()
         let scriptFile = app.staticTexts
             .matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@", "Demo_", "_AE.jsx"))
             .firstMatch
-        XCTAssertTrue(scriptFile.waitForExistence(timeout: 10), "the file list should show the .jsx script")
+        XCTAssertTrue(scriptFile.waitForExistence(timeout: 20), "the file list should show the .jsx script")
         snap("04-exported")
         app.buttons["ppm-100"].tap()
     }
