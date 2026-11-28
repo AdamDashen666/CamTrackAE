@@ -106,6 +106,9 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
         v.antialiasingMode = .multisampling4X
         v.preferredFramesPerSecond = 60
         v.allowsCameraControl = false
+        // One accessibility element instead of SceneKit's element per node (that list makes UI-test snapshots slow).
+        v.isAccessibilityElement = true
+        v.accessibilityLabel = "3D 视图"
         buildScene()
         v.scene = scene
         v.pointOfView = cameraNode

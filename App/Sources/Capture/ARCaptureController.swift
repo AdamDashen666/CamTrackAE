@@ -171,6 +171,10 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         view.delegate = visualizer
         view.automaticallyUpdatesLighting = false
         view.rendersContinuously = true
+        // SceneKit lists every node as an accessibility element; one element for the whole picture is enough
+        // (the node list also makes UI-test snapshots slow).
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "实时画面"
         view.session.delegate = self
         view.session.delegateQueue = arQueue
         arSession = view.session
