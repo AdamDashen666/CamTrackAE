@@ -145,8 +145,13 @@ final class TakeRecorder {
         var slot = lastIndex + 1
         while slot <= index {
             guard waitUntilReady(input) else {
-                skippedCount += 1
-                break
+                if config.realTime {
+                    // Live capture: the encoder is busy, drop this capture; the next one fills the slot.
+                    skippedCount += 1
+                    break
+                }
+                failure = RecorderError.writeFailed(writer.error?.localizedDescription ?? "编码器长时间没有就绪")
+                return
             }
             let time = CMTime(value: CMTimeValue(slot), timescale: CMTimeScale(config.fps))
             guard adaptor.append(output, withPresentationTime: time) else {
@@ -164,9 +169,12 @@ final class TakeRecorder {
     private func waitUntilReady(_ input: AVAssetWriterInput) -> Bool {
         if input.isReadyForMoreMediaData { return true }
         if config.realTime { return false }
-        for _ in 0..<2000 {
+        // Offline generation never drops frames; on a busy machine the encoder can take many seconds to start.
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
             usleep(2000)
             if input.isReadyForMoreMediaData { return true }
+            if writer?.status == .failed { return false }
         }
         return false
     }
