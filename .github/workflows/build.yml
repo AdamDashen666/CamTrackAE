@@ -53,11 +53,19 @@ jobs:
             -resultBundlePath "$RUNNER_TEMP/ios-tests.xcresult" \
             2>&1 | tee "$OUT/logs/ios-test.log" | xcbeautify --renderer github-actions
 
-      - name: Export test failure screenshots
+      - name: Export test failure details
         if: failure()
         run: |
-          # XCUITest 失败时自动截的图存在 xcresult 里，导出来
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ios-tests.xcresult" \
+          # xcodebuild 的输出里只有“failed”，失败原因（断言消息、超时、快照错误）在 xcresult 里：
+          # 写进 ios-logs/test-failures.txt，同时显示在这一步的日志里
+          R="$RUNNER_TEMP/ios-tests.xcresult"
+          xcrun xcresulttool get test-results summary --path "$R" > "$OUT/logs/test-summary.json" 2>/dev/null || true
+          xcrun xcresulttool get test-results tests --path "$R" > "$OUT/logs/test-results.json" 2>/dev/null || true
+          jq -r '.testFailures[]? | "\(.testName) [\(.targetName)]\n  \(.failureText)\n"' "$OUT/logs/test-summary.json" \
+            > "$OUT/logs/test-failures.txt" 2>/dev/null || true
+          cat "$OUT/logs/test-failures.txt" || true
+          # XCUITest 失败时自动截的图、界面层级和录屏也在 xcresult 里，导出来
+          xcrun xcresulttool export attachments --path "$R" \
             --output-path "$OUT/screenshots/test-attachments" || true
 
       - name: Launch on simulators, capture output and screenshots
