@@ -32,6 +32,7 @@ enum AEScriptBuilder {
         s += "  noVideo: \(js("没有导入视频：摄像机和空对象已创建，可以稍后把视频拖进合成并放到最底层。")),\n"
         s += "  sizeMismatch: \(js("注意：视频尺寸和合成尺寸不一致，摄像机可能对不上：")),\n"
         s += "  limited: \(js("跟踪受限")),\n"
+        s += "  mesh: \(js("场景网格（3D 模型图层）需要 After Effects 2024 或更新版本，这次没有导入。")),\n"
         s += "  error: \(js("CamTrack 导入出错："))\n"
         s += "};\n"
 
@@ -58,6 +59,13 @@ enum AEScriptBuilder {
         }.joined(separator: ",\n")
         s += "\n];\n"
 
+        if options.includeSceneMesh, let mesh = info.meshFile {
+            // The OBJ is in ARKit meters: flip Y/Z (Orientation 180, 0, 0), scale meters to pixels, origin at the comp center.
+            let scale = (options.pixelsPerMeter > 0 ? options.pixelsPerMeter : 100) * 100
+            s += "var MESH = {file: \(js(mesh)), scale: \(num(scale, 3)), position: [\(num(Double(track.compWidth) / 2, 3)), \(num(Double(track.compHeight) / 2, 3)), 0]};\n"
+        } else {
+            s += "var MESH = null;\n"
+        }
         s += "var MARKERS = ["
         s += track.markers.map { "[\(num($0.time, 6)), \(num($0.duration, 6))]" }.joined(separator: ", ")
         s += "];\n"
@@ -189,6 +197,26 @@ enum AEScriptBuilder {
         tr(solid).property("ADBE Position").setValue(pl.p);
         tr(solid).property("ADBE Orientation").setValue(pl.r);
         tr(solid).property("ADBE Opacity").setValue(35);
+      }
+
+      if (MESH) {
+        var meshFile = null;
+        try { meshFile = new File((new File($.fileName)).parent.fullName + "/" + MESH.file); } catch (e4) { meshFile = null; }
+        if (meshFile && meshFile.exists) {
+          try {
+            var meshItem = app.project.importFile(new ImportOptions(meshFile));
+            meshItem.parentFolder = folderItem;
+            var meshLayer = comp.layers.add(meshItem);
+            meshLayer.name = "SceneMesh";
+            try { meshLayer.threeDLayer = true; } catch (e5) {}
+            meshLayer.guideLayer = true;
+            tr(meshLayer).property("ADBE Position").setValue(MESH.position);
+            tr(meshLayer).property("ADBE Orientation").setValue([180, 0, 0]);
+            tr(meshLayer).property("ADBE Scale").setValue([MESH.scale, MESH.scale, MESH.scale]);
+          } catch (e6) {
+            alert(MSG.mesh);
+          }
+        }
       }
 
       for (var m = 0; m < MARKERS.length; m++) {

@@ -7,6 +7,7 @@ enum TakeStorage {
     static let summaryFileName = "summary.json"
     static let thumbFileName = "thumb.jpg"
     static let meshFileName = "scene_mesh.obj"
+    static let pointsFileName = "points.ply"
     static let readmeFileName = "README.txt"
 
     static var rootURL: URL {
@@ -78,6 +79,22 @@ enum TakeStorage {
             list.append(summary)
         }
         return list.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    /// Free space for new takes, in bytes (nil when the system does not report it).
+    static func availableBytes() -> Int64? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let values = try? docs.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey]) else {
+            return nil
+        }
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 { return important }
+        return nil
+    }
+
+    static func totalBytes() -> Int64? {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        guard let total = (try? docs.resourceValues(forKeys: [.volumeTotalCapacityKey]))?.volumeTotalCapacity else { return nil }
+        return Int64(total)
     }
 
     static func delete(name: String) throws {

@@ -1,59 +1,88 @@
 import SwiftUI
 import UIKit
 
+/// Where everything sits on the capture screen (points, full screen including the unsafe areas).
+struct CaptureLayout {
+    let size: CGSize
+    let landscape: Bool
+    /// The live picture at the recorded aspect ratio.
+    let main: CGRect
+    /// The small live picture while the 3D view is open.
+    let pip: CGRect
+    let leftInset: CGFloat
+    let rightInset: CGFloat
+
+    init(size: CGSize, formatAspect: CGFloat, islandOnLeft: Bool, notch: Bool) {
+        self.size = size
+        landscape = size.width > size.height
+        let a = max(0.1, landscape ? formatAspect : 1 / formatAspect)
+        let fitted: CGSize = size.width / max(size.height, 1) > a
+            ? CGSize(width: size.height * a, height: size.height)
+            : CGSize(width: size.width, height: size.width / a)
+        if landscape {
+            main = CGRect(x: (size.width - fitted.width) / 2, y: (size.height - fitted.height) / 2, width: fitted.width, height: fitted.height)
+            let w: CGFloat = 176
+            let h = (w / a).rounded()
+            pip = CGRect(x: 142, y: size.height - 14 - h, width: w, height: h)
+        } else {
+            main = CGRect(x: (size.width - fitted.width) / 2, y: max(0, (size.height - fitted.height) / 2 - 18),
+                          width: fitted.width, height: fitted.height)
+            let w: CGFloat = 100
+            let h = (w / a).rounded()
+            pip = CGRect(x: size.width - 14 - w, y: 140, width: w, height: h)
+        }
+        if landscape && notch {
+            leftInset = islandOnLeft ? 64 : 22
+            rightInset = islandOnLeft ? 22 : 64
+        } else {
+            leftInset = 22
+            rightInset = 22
+        }
+    }
+}
+
 struct CaptureScreen: View {
     @EnvironmentObject private var store: SettingsStore
     @EnvironmentObject private var library: TakeLibrary
     @StateObject private var capture = ARCaptureController()
+    @State private var mode3D = false
+    @State private var showPanel = false
     @State private var showLibrary = false
-    @State private var showSettings = false
+    @State private var hinted3D = false
+    @State private var lastSize: CGSize = .zero
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if ARCaptureController.isSupported {
-                // Fit (not fill) the preview to the recorded frame, so what you see is exactly what is recorded.
-                GeometryReader { geometry in
-                    let landscape = geometry.size.width >= geometry.size.height
-                    let aspect = landscape ? capture.formatAspect : 1 / capture.formatAspect
-                    ARViewContainer(controller: capture)
-                        .aspectRatio(aspect, contentMode: .fit)
-                        .frame(width: geometry.size.width, height: geometry.size.height)
+        GeometryReader { geo in
+            let insets = geo.safeAreaInsets
+            let notch = max(insets.leading, insets.trailing) > 30 || insets.top > 40
+            let layout = CaptureLayout(size: geo.size, formatAspect: capture.formatAspect,
+                                       islandOnLeft: Self.islandOnLeft(), notch: notch)
+            ZStack(alignment: .topLeading) {
+                Color.black
+                if mode3D {
+                    Viewer3DLayer(viewer: capture.viewer3D, capture: capture, layout: layout)
+                        .transition(.opacity)
                 }
-                .ignoresSafeArea()
-                Image(systemName: "plus")
-                    .font(.system(size: 28, weight: .ultraLight))
-                    .foregroundColor(.white.opacity(0.85))
-                    .allowsHitTesting(false)
-            } else {
-                unsupportedView
-            }
-            VStack(spacing: 12) {
-                topBar
-                Spacer(minLength: 0)
-                if let toast = capture.toast {
-                    Text(toast)
-                        .font(.callout)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                        .accessibilityIdentifier("toast")
+                viewfinder(layout)
+                controls(layout)
+                if showPanel {
+                    Color.black.opacity(0.28)
+                        .onTapGesture { closePanel() }
+                        .transition(.opacity)
+                    panel(layout)
                 }
-                bottomBar
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear { layoutChanged(layout) }
+            .onChange(of: geo.size) { _ in layoutChanged(layout) }
+            .onChange(of: capture.formatAspect) { _ in layoutChanged(layout) }
         }
+        .ignoresSafeArea()
         .statusBarHidden(true)
-        .sheet(isPresented: $showLibrary) {
+        .persistentSystemOverlays(.hidden)
+        .fullScreenCover(isPresented: $showLibrary) {
             TakesLibraryView()
-                .environmentObject(store)
-                .environmentObject(library)
-        }
-        .sheet(isPresented: $showSettings) {
-            SettingsView(capture: capture)
                 .environmentObject(store)
                 .environmentObject(library)
         }
@@ -65,147 +94,257 @@ struct CaptureScreen: View {
             capture.apply(settings: newValue)
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .background { capture.stopRecordingIfNeeded() }
-        }
-    }
-
-    private var unsupportedView: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "camera.metering.unknown")
-                .font(.system(size: 48))
-                .foregroundColor(.secondary)
-            Text("此设备不支持 ARKit 世界跟踪")
-                .font(.headline)
-                .accessibilityIdentifier("arUnsupported")
-            Text("请在支持 ARKit 的 iPhone / iPad 真机上拍摄。\n素材库和设置仍可使用，设置里可以生成测试素材。")
-                .font(.footnote)
-                .multilineTextAlignment(.center)
-                .foregroundColor(.secondary)
-        }
-        .padding(32)
-    }
-
-    private var topBar: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(capture.trackingGood ? Color.green : Color.yellow)
-                        .frame(width: 8, height: 8)
-                    Text(capture.trackingText)
-                        .accessibilityIdentifier("trackingState")
-                }
-                Text(capture.formatText.isEmpty ? "—" : capture.formatText)
-                    .foregroundColor(.white.opacity(0.85))
-                if ARCaptureController.isSupported {
-                    Text(String(format: "实测 %.1f fps · 标记 %d · 平面 %d", capture.measuredFPS, capture.nullCount, capture.planeCount))
-                        .foregroundColor(.white.opacity(0.7))
-                }
-                if capture.thermalWarning {
-                    Text("设备过热，可能掉帧")
-                        .foregroundColor(.orange)
-                }
+            if phase == .background {
+                capture.stopRecordingIfNeeded()
+                if capture.scanState == .scanning { capture.finishScan() }
             }
-            .font(.caption.monospacedDigit())
-            .padding(10)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+        }
+    }
 
-            Spacer(minLength: 0)
+    // MARK: Live picture
 
-            if capture.isRecording || capture.isFinishing {
-                VStack(alignment: .trailing, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Circle().fill(Color.red).frame(width: 10, height: 10)
-                        Text(Self.timeString(capture.recordSeconds))
-                            .font(.headline.monospacedDigit())
-                    }
-                    Text("\(capture.recordedFrames) 帧" + (capture.filledFrames > 0 ? " · 补帧 \(capture.filledFrames)" : ""))
-                        .font(.caption.monospacedDigit())
-                    if capture.isFinishing {
-                        Text("正在保存…").font(.caption)
+    private func viewfinder(_ l: CaptureLayout) -> some View {
+        let rect = mode3D ? l.pip : l.main
+        let corner: CGFloat = mode3D ? 14 : 0
+        return ZStack {
+            if ARCaptureController.isSupported {
+                ARViewContainer(controller: capture)
+            } else {
+                SimulatedFeed()
+            }
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if mode3D {
+                        set3D(false)
+                    } else {
+                        capture.show("对准后点右边的标记按钮放标记")
                     }
                 }
-                .padding(10)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityIdentifier("recordingBadge")
+                .accessibilityIdentifier(mode3D ? "pip" : "viewfinder")
+            ReticleView(aim: capture.aim, compact: mode3D)
+            if capture.isRecording {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .strokeBorder(Theme.tally, lineWidth: 2)
+                    .allowsHitTesting(false)
+            }
+            if mode3D {
+                Text("画面")
+                    .font(Theme.hud(12))
+                    .foregroundColor(Theme.ink)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.55)))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(7)
+                    .allowsHitTesting(false)
             }
         }
+        .frame(width: rect.width, height: rect.height)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
+            .strokeBorder(Color.white.opacity(mode3D ? 0.7 : 0), lineWidth: 1.5))
+        .shadow(color: .black.opacity(mode3D ? 0.7 : 0), radius: 14, y: 8)
+        .offset(x: rect.minX, y: rect.minY)
     }
 
-    private var bottomBar: some View {
-        HStack(alignment: .bottom) {
-            roundButton("photo.on.rectangle.angled", label: "素材库", id: "openLibrary") { showLibrary = true }
-                .disabled(capture.isRecording || capture.isFinishing)
-            Spacer()
-            VStack(spacing: 14) {
-                HStack(spacing: 22) {
-                    smallButton("scope", label: "在画面中心放置标记", id: "addNull") { capture.placeNullAtCenter() }
-                    smallButton("trash", label: "清除标记", id: "clearNulls") { capture.clearNulls() }
-                }
-                .opacity(ARCaptureController.isSupported ? 1 : 0.4)
-                .disabled(!ARCaptureController.isSupported)
-                RecordButton(isRecording: capture.isRecording, busy: capture.isFinishing) {
-                    capture.toggleRecording()
-                }
-                .disabled(!ARCaptureController.isSupported || capture.isFinishing)
+    // MARK: Controls
+
+    @ViewBuilder
+    private func controls(_ l: CaptureLayout) -> some View {
+        let cautious = (capture.isRunning || capture.isSimulated) && !capture.tracking.good
+        let full = l.size
+        HUDView(capture: capture, settings: store.settings, landscape: l.landscape)
+            .padding(.horizontal, l.landscape ? 70 : 14)
+            .padding(.top, l.landscape ? 12 : 58)
+            .frame(width: full.width, height: full.height, alignment: .top)
+
+        ValueRail(capture: capture, settings: $store.settings, landscape: l.landscape, mode3D: mode3D,
+                  openPanel: openPanel, toggle3D: { set3D(!mode3D) })
+            .padding(l.landscape ? .leading : .bottom, l.landscape ? l.leftInset : 142)
+            .frame(width: full.width, height: full.height, alignment: l.landscape ? .leading : .bottom)
+
+        ActionRail(capture: capture, landscape: l.landscape, mode3D: mode3D, thumbnail: libraryThumbnail, openLibrary: openLibrary)
+            .padding(.horizontal, l.landscape ? 0 : 26)
+            .padding(l.landscape ? .trailing : .bottom, l.landscape ? l.rightInset : 40)
+            .frame(width: full.width, height: full.height, alignment: l.landscape ? .trailing : .bottom)
+
+        if !mode3D {
+            ReadoutView(position: capture.cameraPosition)
+                .padding(.leading, l.landscape ? max(142, l.main.minX + 16) : 18)
+                .padding(.bottom, l.landscape ? 15 : 210)
+                .frame(width: full.width, height: full.height, alignment: .bottomLeading)
+        } else {
+            Legend3DView(capture: capture, compact: !l.landscape)
+                .padding(.leading, l.landscape ? 142 : 14)
+                .padding(.top, l.landscape ? 56 : 140)
+                .frame(width: full.width, height: full.height, alignment: .topLeading)
+            PresetBar(viewer: capture.viewer3D)
+                .padding(.bottom, l.landscape ? 20 : 214)
+                .frame(width: full.width, height: full.height, alignment: .bottom)
+            if !capture.isRecording && !cautious {
+                ScanTipView(capture: capture) { set3D(false) }
+                    .frame(maxWidth: l.landscape ? 520 : 370)
+                    .padding(.top, l.landscape ? 100 : 330)
+                    .frame(width: full.width, height: full.height, alignment: .top)
             }
-            Spacer()
-            roundButton("gearshape", label: "设置", id: "openSettings") { showSettings = true }
-                .disabled(capture.isRecording || capture.isFinishing)
+        }
+
+        if cautious {
+            AttentionView(title: capture.tracking.title, hint: capture.tracking.hint)
+                .padding(.top, mode3D ? (l.landscape ? 100 : 330) : (l.landscape ? 56 : 140))
+                .frame(width: full.width, height: full.height, alignment: .top)
+        } else if capture.thermalWarning {
+            AttentionView(title: "设备过热", hint: "可能掉帧，休息一下再拍")
+                .padding(.top, mode3D ? (l.landscape ? 100 : 330) : (l.landscape ? 56 : 140))
+                .frame(width: full.width, height: full.height, alignment: .top)
+        }
+
+        if let toast = capture.toast {
+            ToastView(text: toast)
+                .padding(.horizontal, 24)
+                .padding(.top, toastTop(l, cautious: cautious || capture.thermalWarning))
+                .frame(width: full.width, height: full.height, alignment: .top)
+                .transition(.opacity)
+                .id(toast)
         }
     }
 
-    private func roundButton(_ icon: String, label: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 22))
-                .frame(width: 54, height: 54)
-                .background(.ultraThinMaterial, in: Circle())
+    private func toastTop(_ l: CaptureLayout, cautious: Bool) -> CGFloat {
+        if l.landscape {
+            if mode3D { return cautious ? 162 : 156 }
+            return cautious ? 118 : 56
         }
-        .foregroundColor(.white)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
+        if mode3D { return cautious ? 392 : 420 }
+        return cautious ? 202 : 140
     }
 
-    private func smallButton(_ icon: String, label: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 17))
-                .frame(width: 42, height: 42)
-                .background(.ultraThinMaterial, in: Circle())
+    @ViewBuilder
+    private func panel(_ l: CaptureLayout) -> some View {
+        if l.landscape {
+            CaptureSettingsPanel(settings: $store.settings, close: closePanel)
+                .frame(width: 372, height: max(200, l.size.height - 20))
+                .background(panelBackground(radius: 30))
+                .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+                .padding(.trailing, 10)
+                .frame(width: l.size.width, height: l.size.height, alignment: .trailing)
+                .transition(.move(edge: .trailing))
+        } else {
+            CaptureSettingsPanel(settings: $store.settings, close: closePanel)
+                .padding(.bottom, 12)
+                .frame(width: l.size.width - 16, height: l.size.height * 0.76)
+                .background(panelBackground(radius: 40))
+                .clipShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+                .padding(.bottom, 8)
+                .frame(width: l.size.width, height: l.size.height, alignment: .bottom)
+                .transition(.move(edge: .bottom))
         }
-        .foregroundColor(.white)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier(id)
     }
 
-    static func timeString(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds))
-        return String(format: "%02d:%02d", total / 60, total % 60)
+    private func panelBackground(radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous)
+            .fill(Color(red: 0.102, green: 0.106, blue: 0.122).opacity(0.86))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+            .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: Actions
+
+    private var libraryThumbnail: UIImage? {
+        guard let take = library.takes.first else { return nil }
+        return UIImage(contentsOfFile: TakeStorage.directory(for: take.name).appendingPathComponent(TakeStorage.thumbFileName).path)
+    }
+
+    private func openPanel() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { showPanel = true }
+    }
+
+    private func closePanel() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) { showPanel = false }
+    }
+
+    private func openLibrary() {
+        if capture.isRecording || capture.isFinishing {
+            capture.show("录制中不能打开素材库")
+            return
+        }
+        if capture.scanState == .scanning { capture.finishScan() }
+        showLibrary = true
+    }
+
+    private func set3D(_ on: Bool) {
+        guard on != mode3D else { return }
+        if !on && capture.scanState == .scanning { capture.finishScan() }
+        capture.setLiveInset(on)
+        capture.viewer3D.setActive(on)
+        if on { capture.viewer3D.setMode(.follow, animated: false) }
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) { mode3D = on }
+        if on && !hinted3D {
+            hinted3D = true
+            capture.show("跟随视角和主画面取景一样，画面换成了跟踪点；拖动可以转到自由视角")
+        }
+    }
+
+    private func layoutChanged(_ l: CaptureLayout) {
+        capture.setPreviewSize(l.main.size)
+        capture.viewer3D.setLayout(viewSize: l.size, viewfinder: l.main)
+        capture.setInterfaceRotation(Self.interfaceRotation())
+    }
+
+    private static var windowScene: UIWindowScene? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+    }
+
+    /// In landscape-right the Dynamic Island is on the left.
+    private static func islandOnLeft() -> Bool {
+        windowScene?.interfaceOrientation == .landscapeRight
+    }
+
+    private static func interfaceRotation() -> DisplayRotation {
+        ARCaptureController.rotation(for: windowScene?.interfaceOrientation ?? .portrait)
     }
 }
 
-struct RecordButton: View {
-    let isRecording: Bool
-    let busy: Bool
-    let action: () -> Void
+/// The 3D view behind the controls; outside the live picture's frame the follow view is dimmed.
+private struct Viewer3DLayer: View {
+    @ObservedObject var viewer: Scene3DController
+    @ObservedObject var capture: ARCaptureController
+    let layout: CaptureLayout
 
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .stroke(Color.white, lineWidth: 4)
-                    .frame(width: 76, height: 76)
-                RoundedRectangle(cornerRadius: isRecording ? 8 : 31)
-                    .fill(Color.red)
-                    .frame(width: isRecording ? 30 : 62, height: isRecording ? 30 : 62)
-                if busy {
-                    ProgressView().tint(.white)
-                }
+        ZStack(alignment: .topLeading) {
+            Scene3DContainer(controller: viewer)
+            if viewer.mode == .follow {
+                FrameMask(hole: layout.main)
+                    .fill(Color.black.opacity(0.5), style: FillStyle(eoFill: true))
+                    .allowsHitTesting(false)
+                ReticleView(aim: capture.aim, compact: false)
+                    .position(x: layout.main.midX, y: layout.main.midY)
             }
-            .animation(.easeInOut(duration: 0.15), value: isRecording)
         }
-        .accessibilityLabel(isRecording ? "停止录制" : "开始录制")
-        .accessibilityIdentifier("recordButton")
+        .frame(width: layout.size.width, height: layout.size.height)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("view3D")
+    }
+
+    private struct FrameMask: Shape {
+        let hole: CGRect
+        func path(in rect: CGRect) -> Path {
+            var p = Path(rect)
+            p.addRect(hole)
+            return p
+        }
+    }
+}
+
+/// 跟随 / 俯视 / 自由.
+private struct PresetBar: View {
+    @ObservedObject var viewer: Scene3DController
+
+    var body: some View {
+        GlassSegments(items: Scene3DController.Mode.allCases.map { SegmentItem(value: $0, title: $0.title, id: "preset-\($0.rawValue)") },
+                      selection: Binding(get: { viewer.mode }, set: { viewer.setMode($0) }))
+            .glass(Capsule())
     }
 }

@@ -81,12 +81,55 @@ struct TakeInfo: Codable {
     var planes: [PlaneRecord]
     var meshFile: String?
     var notes: [String]
+    /// ARKit feature points collected during the session (points.ply), same space as the camera.
+    var pointsFile: String?
+    var pointCount: Int?
+    /// Surface area of the scanned scene mesh, square meters.
+    var meshArea: Double?
 
     var rotation: DisplayRotation { DisplayRotation(rawValue: displayRotation) ?? .r0 }
     var duration: Double { fps > 0 ? Double(frameCount) / Double(fps) : 0 }
     var trackingNormalRatio: Double {
         guard !frames.isEmpty else { return 0 }
         return Double(frames.filter { $0.s == 0 }.count) / Double(frames.count)
+    }
+
+    /// Runs of frames whose tracking was not normal, as [first, end) frame positions.
+    var limitedRanges: [[Int]] { Self.limitedRanges(states: frames.map { $0.s }) }
+
+    static func limitedRanges(states: [Int]) -> [[Int]] {
+        var ranges: [[Int]] = []
+        var start: Int?
+        for (n, s) in states.enumerated() {
+            if s != 0 {
+                if start == nil { start = n }
+            } else if let first = start {
+                ranges.append([first, n])
+                start = nil
+            }
+        }
+        if let first = start { ranges.append([first, states.count]) }
+        return ranges
+    }
+}
+
+/// A run of consecutive frames with the same tracking quality (for the tracking ribbons).
+struct TrackRun: Equatable {
+    var limited: Bool
+    var count: Int
+
+    static func runs(frameCount: Int, limitedRanges: [[Int]]) -> [TrackRun] {
+        var runs: [TrackRun] = []
+        var position = 0
+        for range in limitedRanges where range.count == 2 {
+            let first = max(position, min(range[0], frameCount))
+            let end = max(first, min(range[1], frameCount))
+            if first > position { runs.append(TrackRun(limited: false, count: first - position)) }
+            if end > first { runs.append(TrackRun(limited: true, count: end - first)) }
+            position = end
+        }
+        if frameCount > position { runs.append(TrackRun(limited: false, count: frameCount - position)) }
+        return runs
     }
 }
 
@@ -108,10 +151,18 @@ struct TakeSummary: Codable, Identifiable, Hashable {
     var planeCount: Int
     var hasMesh: Bool
     var hasAudio: Bool
+    /// Frames with limited tracking as [first, end) positions; nil for takes saved by older versions.
+    var limitedRanges: [[Int]]?
+    var pointCount: Int?
+    var meshArea: Double?
 
     var id: String { name }
     var duration: Double { fps > 0 ? Double(frameCount) / Double(fps) : 0 }
     var rotation: DisplayRotation { DisplayRotation(rawValue: displayRotation) ?? .r0 }
+    var trackRuns: [TrackRun] { TrackRun.runs(frameCount: frameCount, limitedRanges: limitedRanges ?? []) }
+    var limitedSegmentCount: Int { limitedRanges?.count ?? 0 }
+    /// "4K", "1440p", "1080p" … from the delivered size (portrait takes have swapped sides).
+    var formatLabel: String { VideoFormatOption.shortLabel(width: max(videoWidth, videoHeight), height: min(videoWidth, videoHeight)) }
 
     init(info: TakeInfo) {
         name = info.name
@@ -130,5 +181,8 @@ struct TakeSummary: Codable, Identifiable, Hashable {
         planeCount = info.planes.count
         hasMesh = info.meshFile != nil
         hasAudio = info.hasAudio
+        limitedRanges = info.limitedRanges
+        pointCount = info.pointCount
+        meshArea = info.meshArea
     }
 }

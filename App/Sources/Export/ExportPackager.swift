@@ -33,7 +33,11 @@ enum ExportPackager {
         lines.append("  k = 内参 fx fy cx cy（像素，对应传感器原始方向 \(info.sensorWidth)×\(info.sensorHeight) 的画面），")
         lines.append("  displayRotation = 视频相对传感器画面顺时针旋转的角度。")
         if let mesh = info.meshFile {
-            lines.append("- \(mesh)：LiDAR 场景网格（OBJ），坐标与 camera.json 相同，可在 Blender / C4D 里用作遮挡或投影几何。")
+            lines.append("- \(mesh)：扫描的场景网格（OBJ），坐标与 camera.json 相同，可在 Blender / C4D 里用作遮挡或投影几何；")
+            lines.append("  AE 2024 及以后版本运行脚本时会把它作为参考层 SceneMesh 放进合成（可在 App 的导出设置里关掉）。")
+        }
+        if let points = info.pointsFile {
+            lines.append("- \(points)：ARKit 跟踪点（PLY 点云，\(info.pointCount ?? 0) 个点），坐标与 camera.json 相同。")
         }
         lines.append("- thumb.jpg：缩略图；summary.json：素材概要。")
         lines.append("")

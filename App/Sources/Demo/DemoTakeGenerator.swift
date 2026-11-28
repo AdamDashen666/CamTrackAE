@@ -53,6 +53,21 @@ enum DemoTakeGenerator {
                          tracking: limitedFrames.contains(i) ? 1 : 0)
     }
 
+    /// Feature points of the demo scene: the tabletop, the wall and the post that the markers sit on.
+    static func featurePoints() -> [SIMD3<Float>] {
+        var rng = SplitMix64(seed: 42)
+        var out: [SIMD3<Float>] = []
+        for _ in 0..<900 { out.append(SIMD3(rng.float(-0.8...0.8), -0.6, rng.float(-3.3...(-1.4)))) }
+        for _ in 0..<600 { out.append(SIMD3(rng.float(-1.2...1.2), rng.float(-0.6...0.8), -3.4)) }
+        for _ in 0..<80 { out.append(SIMD3(0.9 + rng.float(-0.02...0.02), rng.float(-0.6...(-0.1)), -2.2 + rng.float(-0.02...0.02))) }
+        for p in points {
+            for _ in 0..<12 {
+                out.append(SIMD3(Float(p.x) + rng.float(-0.04...0.04), Float(p.y) + rng.float(-0.01...0.01), Float(p.z) + rng.float(-0.04...0.04)))
+            }
+        }
+        return out
+    }
+
     static func nullRecords() -> [NullRecord] {
         points.enumerated().map { index, p in
             let m = AEMath.transform(rotation: matrix_identity_double3x3, translation: p)
@@ -193,7 +208,6 @@ enum DemoTakeGenerator {
                                     audioFormat: nil,
                                     lensAperture: 1.78,
                                     exportOptions: options,
-                                    includeMesh: false,
                                     isDemo: true,
                                     deviceModel: "CamTrack Demo",
                                     systemVersion: DeviceInfo.systemVersion,
@@ -210,7 +224,7 @@ enum DemoTakeGenerator {
         }
         let semaphore = DispatchSemaphore(value: 0)
         var outcome: Result<TakeInfo, Error> = .failure(RecorderError.noFrames)
-        recorder.finish(nulls: nullRecords(), planes: planeRecords(), meshes: []) { result in
+        recorder.finish(nulls: nullRecords(), planes: planeRecords(), meshes: [], points: featurePoints()) { result in
             outcome = result
             semaphore.signal()
         }

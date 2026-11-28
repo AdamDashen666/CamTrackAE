@@ -19,29 +19,88 @@ struct FPSMeter {
     }
 }
 
-/// Runs the ARKit world-tracking session, shows it in an ARSCNView and records takes.
+/// What the reticle in the middle of the picture points at.
+struct AimInfo: Equatable {
+    /// "桌面", "地面", "表面" …
+    var surface: String
+    /// Meters from the phone.
+    var distance: Float
+    /// True when the ray hits a detected plane (the reticle's corners light up).
+    var onPlane: Bool
+    var point: SIMD3<Float>
+
+    var text: String { "\(surface) \(String(format: "%.2f", distance)) 米" }
+}
+
+/// A marker placed with the marker button; becomes a 3D null (same name) in After Effects.
+struct MarkerInfo: Identifiable, Equatable {
+    var name: String
+    var anchorID: UUID
+    var position: SIMD3<Float>
+    var distance: Float
+    var surface: String
+
+    var id: String { name }
+    var detail: String { String(format: "%.2f 米", distance) }
+}
+
+struct TrackingSummary: Equatable {
+    var good: Bool
+    /// Text in the HUD.
+    var short: String
+    /// Banner shown while tracking is limited.
+    var title: String
+    var hint: String
+}
+
+enum ScanState: Equatable {
+    case idle
+    case scanning
+    case done
+}
+
+/// Runs the ARKit world-tracking session, shows it in an ARSCNView, records takes, places markers,
+/// scans the scene and feeds the 3D view. Without ARKit (the simulator) it shows a fixed demo scene.
 /// Published properties and public methods are main-thread only; ARKit callbacks run on `arQueue`.
 final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     static let nullPrefix = "Null_"
     static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
 
-    @Published private(set) var trackingText = "准备中…"
-    @Published private(set) var trackingGood = false
+    @Published private(set) var tracking = TrackingSummary(good: false, short: "准备中", title: "正在启动相机", hint: "")
     @Published private(set) var isRunning = false
     @Published private(set) var isRecording = false
     @Published private(set) var isFinishing = false
     @Published private(set) var recordSeconds: Double = 0
     @Published private(set) var recordedFrames = 0
     @Published private(set) var filledFrames = 0
+    /// Frame rate of the video timeline (for the timecode).
+    @Published private(set) var recordFPS = 30
+    /// Tracking quality of every recorded frame of the current take, run-length encoded.
+    @Published private(set) var trackRuns: [TrackRun] = []
     @Published private(set) var measuredFPS: Double = 0
-    @Published private(set) var nullCount = 0
     @Published private(set) var planeCount = 0
+    @Published private(set) var pointCount = 0
     @Published private(set) var formatText = ""
     /// Width / height of the sensor image of the running format (the preview is fitted to it).
     @Published private(set) var formatAspect: CGFloat = 16.0 / 9.0
+    @Published private(set) var remainingText = "—"
+    @Published private(set) var aim: AimInfo?
+    @Published private(set) var markers: [MarkerInfo] = []
+    @Published private(set) var cameraPosition: SIMD3<Float>?
+    @Published private(set) var scanState: ScanState = .idle
+    @Published private(set) var scanCoverage: Double = 0
+    @Published private(set) var meshArea: Double = 0
     @Published private(set) var toast: String?
     @Published private(set) var thermalWarning = false
+    /// No ARKit (simulator): the capture screen shows a demo scene and recording is disabled.
+    @Published private(set) var isSimulated = false
     let hasLiDAR: Bool
+    /// What the 3D view draws (live).
+    let scene3D = Scene3DModel()
+    /// The live 3D view (created on first use).
+    private(set) lazy var viewer3D = Scene3DController(model: scene3D, allowsFollow: true, initialMode: .follow)
+
+    var canRecord: Bool { Self.isSupported && isRunning && !isFinishing && scanState != .scanning }
 
     private(set) lazy var sceneView: ARSCNView = self.makeSceneView()
     private let visualizer = SceneVisualizer()
@@ -52,12 +111,19 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     private var settings = CaptureSettings()
     private var appliedSessionKey = ""
     private var nativeFPS = 30
-    private var nullCounter = 0
+    private var formatWidth = 3840
+    private var formatHeight = 2160
     private var micGranted = false
     private var lockedExposure = false
     private var lockedWhiteBalance = false
     private var lockedFocus = false
     private var toastToken = 0
+    /// LiDAR scene reconstruction is on (only while scanning).
+    private var reconstructing = false
+    private var remainingTimer: Timer?
+    private var simulationTimer: Timer?
+    private var simulatedMeshQueue: [(UUID, MeshPiece)] = []
+    private var toldNoLiDAR = false
 
     // arQueue state.
     private var recorder: TakeRecorder?
@@ -65,7 +131,19 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     private var audioFormat: CMFormatDescription?
     private var fpsMeter = FPSMeter()
     private var lastPublish: TimeInterval = 0
+    private var lastPointsPublish: TimeInterval = 0
     private var recordStart: TimeInterval?
+    private var interfaceRotationQ: DisplayRotation = .r0
+    /// Feature points by ARKit identifier (latest position), collected while tracking is normal.
+    private var cloud: [UInt64: SIMD3<Float>] = [:]
+    private var cloudChanged = false
+    private var scanningQ = false
+    private var coverageDwell = [Double](repeating: 0, count: 24)
+    private var meshAreas: [UUID: Float] = [:]
+    private var lastPieceUpdate: [UUID: TimeInterval] = [:]
+    private var pieceVersion = 0
+    private var scannedMeshes: [UUID: MeshData] = [:]
+    private var lastPathPoint: PathPoint?
 
     private struct PendingStart {
         let name: String
@@ -91,9 +169,11 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         view.scene = SCNScene()
         view.delegate = visualizer
         view.automaticallyUpdatesLighting = false
+        view.rendersContinuously = true
         view.session.delegate = self
         view.session.delegateQueue = arQueue
         arSession = view.session
+        visualizer.session = view.session
         return view
     }
 
@@ -101,9 +181,10 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
 
     func start(with settings: CaptureSettings) {
         self.settings = settings
-        visualizer.showPlanes = settings.planeDetection
+        applyOverlays(settings)
+        startRemainingTimer()
         guard Self.isSupported else {
-            trackingText = "此设备不支持 ARKit"
+            startSimulation()
             return
         }
         _ = sceneView
@@ -113,21 +194,54 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     func apply(settings newSettings: CaptureSettings) {
         let old = settings
         settings = newSettings
-        visualizer.showPlanes = newSettings.planeDetection
-        guard Self.isSupported, isRunning, !isRecording, !isFinishing else { return }
+        applyOverlays(newSettings)
+        if isSimulated {
+            simulateFormat()
+            return
+        }
+        guard Self.isSupported, isRunning, !isRecording, !isFinishing else {
+            updateRemaining()
+            return
+        }
         if newSettings.audio && !old.audio && !micGranted {
             prepareMicrophone { [weak self] in self?.runSession() }
             return
         }
         if sessionKey(for: newSettings) != appliedSessionKey {
             runSession()
-        } else if newSettings.fpsOverride != old.fpsOverride || newSettings.shutter != old.shutter {
-            scheduleDeviceSetup()
+        } else {
+            if newSettings.fpsOverride != old.fpsOverride || newSettings.shutter != old.shutter {
+                scheduleDeviceSetup()
+            }
+            updateFormatText()
+            updateRemaining()
         }
     }
 
+    private func applyOverlays(_ s: CaptureSettings) {
+        visualizer.showPlanes = s.planeDetection
+        visualizer.showFeaturePoints = s.showFeaturePoints
+        scene3D.update { $0.showPlanes = s.planeDetection }
+    }
+
+    /// The AR view's size changed (keeps markers at a constant size on screen).
+    func setPreviewSize(_ size: CGSize) {
+        visualizer.viewHeight = Float(size.height)
+    }
+
+    /// How the interface is rotated (the 3D follow view frames the picture the same way).
+    func setInterfaceRotation(_ rotation: DisplayRotation) {
+        arQueue.async { self.interfaceRotationQ = rotation }
+        if isSimulated { simulateCamera(rotation: rotation) }
+    }
+
+    /// In the 3D view the live picture is a small inset; markers there would only clutter it.
+    func setLiveInset(_ inset: Bool) {
+        visualizer.showMarkers = !inset
+    }
+
     private func sessionKey(for s: CaptureSettings) -> String {
-        "\(s.formatKey ?? "auto")|\(s.hdr)|\(s.audio && micGranted)|\(s.planeDetection)|\(s.sceneMesh && hasLiDAR)"
+        "\(s.formatKey ?? "auto")|\(s.hdr)|\(s.audio && micGranted)|\(s.planeDetection)|\(reconstructing && hasLiDAR)"
     }
 
     private func prepareMicrophone(_ completion: @escaping () -> Void) {
@@ -154,6 +268,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    /// Runs (or re-runs) the session without resetting tracking, so scans, markers and takes share one world.
     private func runSession() {
         guard Self.isSupported, !isRecording, !isFinishing else { return }
         _ = sceneView
@@ -165,7 +280,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         configuration.environmentTexturing = .none
         configuration.isAutoFocusEnabled = true
         configuration.providesAudioData = settings.audio && micGranted
-        if settings.sceneMesh && hasLiDAR {
+        if reconstructing && hasLiDAR {
             configuration.sceneReconstruction = .mesh
         }
         if let format = VideoFormatCatalog.format(for: settings.formatKey) {
@@ -174,12 +289,12 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         let format = configuration.videoFormat
         configuration.videoHDRAllowed = settings.hdr && format.isVideoHDRSupported
         nativeFPS = format.framesPerSecond
+        formatWidth = Int(format.imageResolution.width)
+        formatHeight = Int(format.imageResolution.height)
         if format.imageResolution.height > 0 {
             formatAspect = format.imageResolution.width / format.imageResolution.height
         }
-        let fps = CaptureSettings.effectiveFPS(override: settings.fpsOverride, native: nativeFPS)
-        formatText = "\(Int(format.imageResolution.width))×\(Int(format.imageResolution.height)) · \(fps) fps · \(settings.codec.shortName)"
-            + (configuration.videoHDRAllowed ? " · HDR" : "")
+        updateFormatText()
         appliedSessionKey = sessionKey(for: settings)
         arQueue.async {
             self.audioFormat = nil
@@ -187,8 +302,16 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         }
         session.run(configuration, options: [])
         isRunning = true
-        print("[CamTrackAE] session: \(formatText) audio=\(configuration.providesAudioData) mesh=\(settings.sceneMesh && hasLiDAR)")
+        updateRemaining()
+        print("[CamTrackAE] session: \(formatText) audio=\(configuration.providesAudioData) mesh=\(reconstructing && hasLiDAR)")
         scheduleDeviceSetup()
+    }
+
+    private func updateFormatText() {
+        let fps = CaptureSettings.effectiveFPS(override: settings.fpsOverride, native: nativeFPS)
+        recordFPS = fps
+        let hdr = settings.hdr && (VideoFormatCatalog.option(for: settings.formatKey)?.hdrSupported ?? false)
+        formatText = "\(formatWidth)×\(formatHeight) · \(fps) fps · \(settings.codec.shortName)" + (hdr ? " · HDR" : "")
     }
 
     /// Frame rate and shutter go to the capture device once ARKit has configured it.
@@ -207,6 +330,27 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
+    // MARK: Remaining recording time
+
+    private func startRemainingTimer() {
+        updateRemaining()
+        remainingTimer?.invalidate()
+        remainingTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+            self?.updateRemaining()
+        }
+    }
+
+    private func updateRemaining() {
+        let fps = CaptureSettings.effectiveFPS(override: settings.fpsOverride, native: nativeFPS)
+        let rate = CaptureSettings.estimatedBytesPerSecond(width: formatWidth, height: formatHeight, fps: fps,
+                                                           codec: settings.codec, quality: settings.quality, audio: settings.audio)
+        guard let free = TakeStorage.availableBytes(), rate > 0 else {
+            remainingText = "—"
+            return
+        }
+        remainingText = CaptureSettings.durationText(seconds: Double(free) / rate)
+    }
+
     // MARK: Recording
 
     func toggleRecording() {
@@ -214,7 +358,10 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func startRecording() {
-        guard Self.isSupported, isRunning, !isRecording, !isFinishing else { return }
+        guard canRecord, !isRecording else {
+            if isSimulated { show("模拟器没有相机，不能录制；请在 iPhone 上拍摄") }
+            return
+        }
         TakeStorage.ensureRoot()
         let name = TakeStorage.newTakeName()
         let directory = TakeStorage.directory(for: name)
@@ -229,18 +376,27 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         lockedWhiteBalance = s.lockWhiteBalance
         lockedFocus = s.lockFocus
         CameraDeviceControl.lock(exposure: lockedExposure, whiteBalance: lockedWhiteBalance, focus: lockedFocus)
-        let start = PendingStart(name: name, directory: directory, settings: s,
-                                 fps: CaptureSettings.effectiveFPS(override: s.fpsOverride, native: nativeFPS),
+        let fps = CaptureSettings.effectiveFPS(override: s.fpsOverride, native: nativeFPS)
+        let start = PendingStart(name: name, directory: directory, settings: s, fps: fps,
                                  nativeFPS: nativeFPS, lensAperture: CameraDeviceControl.lensAperture,
                                  audioWanted: s.audio && micGranted, fallbackRotation: Self.interfaceRotation(),
                                  systemVersion: DeviceInfo.systemVersion)
         isRecording = true
+        recordFPS = fps
         recordSeconds = 0
         recordedFrames = 0
         filledFrames = 0
+        trackRuns = []
+        scene3D.update { s in
+            s.recording = true
+            s.path = []
+            s.pathDimmed = false
+            s.pathVersion += 1
+        }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         arQueue.async {
             self.recordStart = nil
+            self.lastPathPoint = nil
             self.pendingStart = start
         }
         print("[CamTrackAE] recording requested: \(name)")
@@ -270,13 +426,17 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         let anchors = arSession?.currentFrame?.anchors ?? []
         let nulls = Self.nullRecords(from: anchors)
         let planes = Self.planeRecords(from: anchors)
-        let meshes = current.config.includeMesh ? MeshExtractor.extract(anchors.compactMap { $0 as? ARMeshAnchor }) : []
-        current.finish(nulls: nulls, planes: planes, meshes: meshes) { result in
+        let points = Array(cloud.values)
+        let meshes = Array(scannedMeshes.values)
+        current.finish(nulls: nulls, planes: planes, meshes: meshes, points: points) { result in
             DispatchQueue.main.async {
                 switch result {
                 case .success(let info):
-                    var message = "已保存 \(info.name)：\(info.frameCount) 帧"
+                    let limited = info.frames.filter { $0.s != 0 }.count
+                    var message = String(format: "已保存 %.1f 秒，%d 帧", info.duration, info.frameCount)
+                    message += limited > 0 ? "，其中 \(limited) 帧跟踪受限" : "，跟踪全程稳定"
                     if info.duplicatedFrames > 0 { message += "，补帧 \(info.duplicatedFrames)" }
+                    if info.meshFile != nil { message += "，带场景网格" }
                     self.finishUI(message: message)
                     TakeLibrary.shared.reload()
                 case .failure(let error):
@@ -289,11 +449,17 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     private func finishUI(message: String) {
         isFinishing = false
         isRecording = false
+        scene3D.update { s in
+            s.recording = false
+            s.pathDimmed = true
+            s.pathVersion += 1
+        }
         CameraDeviceControl.unlock(exposure: lockedExposure, whiteBalance: lockedWhiteBalance, focus: lockedFocus)
         lockedExposure = false
         lockedWhiteBalance = false
         lockedFocus = false
         show(message)
+        updateRemaining()
         if isRunning && sessionKey(for: settings) != appliedSessionKey { runSession() }
     }
 
@@ -312,7 +478,6 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
                                     audioFormat: start.audioWanted ? audioFormat : nil,
                                     lensAperture: start.lensAperture,
                                     exportOptions: s.export,
-                                    includeMesh: s.sceneMesh && hasLiDAR,
                                     isDemo: false,
                                     deviceModel: DeviceInfo.modelIdentifier,
                                     systemVersion: start.systemVersion,
@@ -323,10 +488,14 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
 
     private static func interfaceRotation() -> DisplayRotation {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
-        switch scene?.interfaceOrientation {
-        case .some(.portrait): return .r90
-        case .some(.portraitUpsideDown): return .r270
-        case .some(.landscapeLeft): return .r180
+        return rotation(for: scene?.interfaceOrientation ?? .landscapeRight)
+    }
+
+    static func rotation(for orientation: UIInterfaceOrientation) -> DisplayRotation {
+        switch orientation {
+        case .portrait: return .r90
+        case .portraitUpsideDown: return .r270
+        case .landscapeLeft: return .r180
         default: return .r0
         }
     }
@@ -350,9 +519,40 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
                 DispatchQueue.main.async { self.finishUI(message: "录制出错：\(message)") }
             }
         }
+
+        var normal = false
+        if case .normal = frame.camera.trackingState { normal = true }
+        let k = frame.camera.intrinsics
+        let pose = CameraPose3D(transform: frame.camera.transform,
+                                intrinsics: SIMD4(k.columns.0.x, k.columns.1.y, k.columns.2.x, k.columns.2.y),
+                                sensorSize: SIMD2(Float(frame.camera.imageResolution.width), Float(frame.camera.imageResolution.height)),
+                                rotation: interfaceRotationQ,
+                                limited: !normal)
+        scene3D.update { $0.camera = pose }
+
+        if normal, let raw = frame.rawFeaturePoints {
+            let ids = raw.identifiers
+            let pts = raw.points
+            let count = min(ids.count, pts.count)
+            let room = cloud.count < 150_000
+            for i in 0..<count where room || cloud[ids[i]] != nil {
+                cloud[ids[i]] = pts[i]
+            }
+            if count > 0 { cloudChanged = true }
+        }
+        if cloudChanged && frame.timestamp - lastPointsPublish >= 0.25 {
+            lastPointsPublish = frame.timestamp
+            cloudChanged = false
+            let points = Array(cloud.values)
+            scene3D.update { s in
+                s.points = points
+                s.pointsVersion += 1
+            }
+        }
+
         if frame.timestamp - lastPublish >= 0.1 {
             lastPublish = frame.timestamp
-            publish(frame)
+            publish(frame, session: session, pose: pose, normal: normal)
         }
     }
 
@@ -361,6 +561,23 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
             audioFormat = CMSampleBufferGetFormatDescription(audioSampleBuffer)
         }
         recorder?.append(audio: audioSampleBuffer)
+    }
+
+    func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {
+        handle(anchors, force: true)
+    }
+
+    func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
+        handle(anchors, force: false)
+    }
+
+    func session(_ session: ARSession, didRemove anchors: [ARAnchor]) {
+        let planes = anchors.compactMap { $0 as? ARPlaneAnchor }.map { $0.identifier }
+        guard !planes.isEmpty else { return }
+        scene3D.update { s in
+            for id in planes { s.planes[id] = nil }
+            s.planesVersion += 1
+        }
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
@@ -380,34 +597,142 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         }
     }
 
-    private func publish(_ frame: ARFrame) {
-        let state = Self.describe(frame.camera.trackingState)
-        var nulls = 0
-        var planes = 0
-        for anchor in frame.anchors {
-            if anchor is ARPlaneAnchor {
-                planes += 1
-            } else if anchor.name?.hasPrefix(Self.nullPrefix) == true {
-                nulls += 1
+    /// Plane and mesh anchors for the 3D view (rate-limited per anchor).
+    private func handle(_ anchors: [ARAnchor], force: Bool) {
+        let now = CACurrentMediaTime()
+        var planePieces: [(UUID, PlanePiece)] = []
+        var meshPieces: [(UUID, MeshPiece)] = []
+        for anchor in anchors {
+            let id = anchor.identifier
+            if let plane = anchor as? ARPlaneAnchor {
+                guard force || now - (lastPieceUpdate[id] ?? 0) > 0.3 else { continue }
+                lastPieceUpdate[id] = now
+                pieceVersion += 1
+                planePieces.append((id, Self.planePiece(plane, version: pieceVersion)))
+            } else if let mesh = anchor as? ARMeshAnchor {
+                guard force || now - (lastPieceUpdate[id] ?? 0) > 0.5 else { continue }
+                lastPieceUpdate[id] = now
+                pieceVersion += 1
+                if let piece = MeshExtractor.piece(mesh, version: pieceVersion) {
+                    meshPieces.append((id, piece))
+                    meshAreas[id] = MeshExtractor.area(vertices: piece.vertices, triangles: piece.triangles)
+                }
             }
         }
+        if !planePieces.isEmpty {
+            scene3D.update { s in
+                for (id, piece) in planePieces { s.planes[id] = piece }
+                s.planesVersion += 1
+            }
+        }
+        if !meshPieces.isEmpty {
+            scene3D.update { s in
+                for (id, piece) in meshPieces { s.meshes[id] = piece }
+                s.meshVersion += 1
+            }
+        }
+    }
+
+    static func planePiece(_ plane: ARPlaneAnchor, version: Int) -> PlanePiece {
+        let g = plane.geometry
+        return PlanePiece(transform: plane.transform, vertices: g.vertices,
+                          triangles: g.triangleIndices.map { UInt32(max(0, Int($0))) },
+                          boundary: g.boundaryVertices, version: version)
+    }
+
+    private func publish(_ frame: ARFrame, session: ARSession, pose: CameraPose3D, normal: Bool) {
+        let state = Self.describe(frame.camera.trackingState)
+        var planes = 0
+        for anchor in frame.anchors where anchor is ARPlaneAnchor { planes += 1 }
         let fps = fpsMeter.fps
         let written = recorder?.writtenFrames ?? 0
         let filled = recorder?.duplicatedCount ?? 0
+        let runs = recorder?.trackingRuns ?? []
         let seconds = recordStart.map { frame.timestamp - $0 } ?? 0
         let recording = recorder != nil
+        let aim = Self.aim(frame: frame, session: session)
+        let position = pose.position
+
+        if recording {
+            let point = PathPoint(position: position, limited: !normal)
+            if lastPathPoint == nil || simd_distance(lastPathPoint!.position, position) > 0.005 || lastPathPoint!.limited != point.limited {
+                lastPathPoint = point
+                scene3D.update { s in
+                    s.path.append(point)
+                    s.pathVersion += 1
+                }
+            }
+        }
+
+        var coverage: Double?
+        if scanningQ {
+            if normal {
+                let f = pose.forward
+                let yaw = atan2(f.x, -f.z)
+                let pitch = asin(max(-1, min(1, f.y)))
+                let yawBin = min(11, max(0, Int((yaw + .pi) / (2 * .pi) * 12)))
+                let band = pitch < -0.26 ? 0 : 1
+                coverageDwell[band * 12 + yawBin] += 0.1
+            }
+            let visited = coverageDwell.filter { $0 >= 0.4 }.count
+            coverage = min(1, Double(visited) / 8)
+        }
+        let area = Double(meshAreas.values.reduce(0, +))
+        let points = cloud.count
+
         DispatchQueue.main.async {
-            self.trackingText = state.text
-            self.trackingGood = state.good
-            self.nullCount = nulls
+            self.tracking = state
             self.planeCount = planes
+            self.pointCount = points
             self.measuredFPS = fps
+            self.aim = aim
+            self.cameraPosition = position
+            if let coverage = coverage, self.scanState == .scanning {
+                self.scanCoverage = coverage
+                self.meshArea = area
+            }
             if recording {
                 self.recordedFrames = written
                 self.filledFrames = filled
                 self.recordSeconds = seconds
+                self.trackRuns = runs
             }
         }
+    }
+
+    /// What the center of the picture points at: a detected plane, else ARKit's estimated surface.
+    static func aim(frame: ARFrame, session: ARSession) -> AimInfo? {
+        let center = CGPoint(x: 0.5, y: 0.5)
+        let c = frame.camera.transform.columns.3
+        let eye = SIMD3<Float>(c.x, c.y, c.z)
+        var hit = session.raycast(frame.raycastQuery(from: center, allowing: .existingPlaneGeometry, alignment: .any)).first
+        var onPlane = hit != nil
+        if hit == nil {
+            hit = session.raycast(frame.raycastQuery(from: center, allowing: .estimatedPlane, alignment: .any)).first
+            onPlane = false
+        }
+        guard let result = hit else { return nil }
+        let t = result.worldTransform.columns.3
+        let point = SIMD3<Float>(t.x, t.y, t.z)
+        var surface = "表面"
+        if let plane = result.anchor as? ARPlaneAnchor { surface = surfaceName(plane) }
+        return AimInfo(surface: surface, distance: simd_distance(point, eye), onPlane: onPlane, point: point)
+    }
+
+    static func surfaceName(_ plane: ARPlaneAnchor) -> String {
+        if ARPlaneAnchor.isClassificationSupported {
+            switch plane.classification {
+            case .wall: return "墙面"
+            case .floor: return "地面"
+            case .ceiling: return "天花板"
+            case .table: return "桌面"
+            case .seat: return "座椅"
+            case .window: return "窗户"
+            case .door: return "门"
+            default: break
+            }
+        }
+        return plane.alignment == .vertical ? "竖直面" : "平面"
     }
 
     private static func meta(for frame: ARFrame) -> FrameMeta {
@@ -426,77 +751,109 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
                          exposure: frame.camera.exposureDuration, iso: iso, tracking: tracking)
     }
 
-    static func describe(_ state: ARCamera.TrackingState) -> (text: String, good: Bool) {
+    static func describe(_ state: ARCamera.TrackingState) -> TrackingSummary {
         switch state {
         case .normal:
-            return ("跟踪正常", true)
+            return TrackingSummary(good: true, short: "跟踪稳定", title: "", hint: "")
         case .notAvailable:
-            return ("跟踪不可用", false)
+            return TrackingSummary(good: false, short: "跟踪不可用", title: "跟踪不可用", hint: "请稍等，或重新打开 App")
         case .limited(let reason):
             switch reason {
-            case .initializing: return ("初始化中：请缓慢移动手机", false)
-            case .excessiveMotion: return ("移动过快", false)
-            case .insufficientFeatures: return ("特征不足：请对准有纹理的地方", false)
-            case .relocalizing: return ("重新定位中…", false)
-            @unknown default: return ("跟踪受限", false)
+            case .initializing:
+                return TrackingSummary(good: false, short: "初始化", title: "正在初始化跟踪", hint: "慢慢移动手机，对准有纹理的地方")
+            case .excessiveMotion:
+                return TrackingSummary(good: false, short: "跟踪受限", title: "移动太快，跟踪受限", hint: "慢一点移动")
+            case .insufficientFeatures:
+                return TrackingSummary(good: false, short: "跟踪受限", title: "特征不足，跟踪受限", hint: "对准有纹理的地方，慢一点移动")
+            case .relocalizing:
+                return TrackingSummary(good: false, short: "重新定位", title: "正在重新定位", hint: "回到之前拍过的地方")
+            @unknown default:
+                return TrackingSummary(good: false, short: "跟踪受限", title: "跟踪受限", hint: "慢一点移动")
             }
         @unknown default:
-            return ("跟踪受限", false)
+            return TrackingSummary(good: false, short: "跟踪受限", title: "跟踪受限", hint: "慢一点移动")
         }
     }
 
     // MARK: Markers
 
-    /// Places a null where the screen point hits a surface (or 1 m in front of the camera).
-    func placeNull(at point: CGPoint) {
-        guard isRunning, let session = arSession else { return }
-        if let query = sceneView.raycastQuery(from: point, allowing: .estimatedPlane, alignment: .any),
-           let hit = session.raycast(query).first {
-            let t = hit.worldTransform.columns.3
-            addNull(at: SIMD3(t.x, t.y, t.z))
-        } else {
-            placeNullInFront()
+    /// Places a marker where the reticle points (or 1 m in front of the phone when no surface is found).
+    func placeMarker() {
+        if isSimulated {
+            simulatePlaceMarker()
+            return
         }
-    }
-
-    func placeNullAtCenter() {
-        let bounds = sceneView.bounds
-        placeNull(at: CGPoint(x: bounds.midX, y: bounds.midY))
-    }
-
-    private func placeNullInFront() {
-        guard let camera = arSession?.currentFrame?.camera else {
+        guard isRunning, let session = arSession, let frame = session.currentFrame else {
             show("跟踪还没准备好")
             return
         }
-        let p = camera.transform * SIMD4<Float>(0, 0, -1, 1)
-        addNull(at: SIMD3(p.x, p.y, p.z))
-        show("没有找到表面，标记放在镜头前 1 米处")
+        let c = frame.camera.transform.columns.3
+        let eye = SIMD3<Float>(c.x, c.y, c.z)
+        if let hit = Self.aim(frame: frame, session: session) {
+            addMarker(at: hit.point, eye: eye, surface: hit.surface, distance: hit.distance, session: session)
+        } else {
+            let p = frame.camera.transform * SIMD4<Float>(0, 0, -1, 1)
+            addMarker(at: SIMD3(p.x, p.y, p.z), eye: eye, surface: "前方", distance: 1, session: session)
+        }
+    }
+
+    private func nextMarkerName() -> String {
+        let used = markers.compactMap { Int($0.name.dropFirst(Self.nullPrefix.count)) }
+        return Self.nullPrefix + String(format: "%02d", (used.max() ?? 0) + 1)
     }
 
     /// The null stands upright (gravity aligned) and faces the camera, so layers parented to it face the viewer.
-    private func addNull(at p: SIMD3<Float>) {
-        guard let session = arSession else { return }
-        var yaw: Float = 0
-        if let c = session.currentFrame?.camera.transform.columns.3 {
-            yaw = atan2(c.x - p.x, c.z - p.z)
-        }
+    private func addMarker(at p: SIMD3<Float>, eye: SIMD3<Float>, surface: String, distance: Float, session: ARSession) {
+        let yaw = atan2(eye.x - p.x, eye.z - p.z)
         var transform = matrix_identity_float4x4
         transform.columns.0 = SIMD4<Float>(cos(yaw), 0, -sin(yaw), 0)
         transform.columns.2 = SIMD4<Float>(sin(yaw), 0, cos(yaw), 0)
         transform.columns.3 = SIMD4<Float>(p.x, p.y, p.z, 1)
-        nullCounter += 1
-        let name = Self.nullPrefix + String(format: "%02d", nullCounter)
-        session.add(anchor: ARAnchor(name: name, transform: transform))
+        let name = nextMarkerName()
+        let anchor = ARAnchor(name: name, transform: transform)
+        let marker = MarkerInfo(name: name, anchorID: anchor.identifier, position: p, distance: distance, surface: surface)
+        visualizer.setDetail(marker.detail, forMarker: name)
+        session.add(anchor: anchor)
+        markers.append(marker)
+        syncMarkers3D()
+        show("已放置 \(name)，\(surface) \(String(format: "%.2f", distance)) 米")
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
-    func clearNulls() {
-        guard let session = arSession else { return }
-        for anchor in session.currentFrame?.anchors ?? [] where anchor.name?.hasPrefix(Self.nullPrefix) == true {
+    func undoMarker() {
+        guard let last = markers.last else {
+            show("还没有标记")
+            return
+        }
+        if let session = arSession, let anchor = session.currentFrame?.anchors.first(where: { $0.identifier == last.anchorID }) {
             session.remove(anchor: anchor)
         }
-        nullCounter = 0
+        markers.removeLast()
+        syncMarkers3D()
+        show("已撤销 \(last.name)，还剩 \(markers.count) 个标记")
+    }
+
+    func clearMarkers() {
+        guard !markers.isEmpty else {
+            show("还没有标记")
+            return
+        }
+        if let session = arSession {
+            for anchor in session.currentFrame?.anchors ?? [] where anchor.name?.hasPrefix(Self.nullPrefix) == true {
+                session.remove(anchor: anchor)
+            }
+        }
+        markers.removeAll()
+        syncMarkers3D()
+        show("已清除全部标记")
+    }
+
+    private func syncMarkers3D() {
+        let list = markers.map { Marker3D(name: $0.name, position: $0.position, detail: $0.detail) }
+        scene3D.update { s in
+            s.markers = list
+            s.markersVersion += 1
+        }
     }
 
     static func nullRecords(from anchors: [ARAnchor]) -> [NullRecord] {
@@ -534,6 +891,165 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         return records
     }
 
+    // MARK: Scanning
+
+    func toggleScan() {
+        if scanState == .scanning { finishScan() } else { startScan() }
+    }
+
+    /// Starts building the scene: LiDAR phones reconstruct a mesh, others only collect feature points.
+    /// Tracking is not reset, so the scan and the takes recorded after it share one coordinate system.
+    func startScan() {
+        guard !isRecording, !isFinishing, scanState != .scanning else { return }
+        if isSimulated {
+            simulateScanStart()
+            return
+        }
+        guard isRunning else {
+            show("跟踪还没准备好")
+            return
+        }
+        scanState = .scanning
+        if scanCoverage >= 1 { scanCoverage = 0.99 }
+        scene3D.update { $0.scanning = true }
+        arQueue.async { self.scanningQ = true }
+        if hasLiDAR {
+            if !reconstructing {
+                reconstructing = true
+                runSession()
+            }
+        } else if !toldNoLiDAR {
+            toldNoLiDAR = true
+            show("这台设备没有 LiDAR，扫描只能得到跟踪点，没有网格")
+        }
+    }
+
+    /// Keeps a copy of the mesh (for the takes recorded afterwards) and turns reconstruction off again.
+    func finishScan() {
+        guard scanState == .scanning else { return }
+        scanState = .done
+        scene3D.update { $0.scanning = false }
+        if isSimulated {
+            simulationTimer?.invalidate()
+            show("场景已保存，之后录的素材都带着这份网格")
+            return
+        }
+        let lidar = hasLiDAR
+        arQueue.async {
+            self.scanningQ = false
+            for anchor in self.arSession?.currentFrame?.anchors ?? [] {
+                guard let mesh = anchor as? ARMeshAnchor, let data = MeshExtractor.extract(mesh) else { continue }
+                self.scannedMeshes[mesh.identifier] = data
+            }
+            let area = PointCloudIO.area(of: Array(self.scannedMeshes.values))
+            DispatchQueue.main.async {
+                if lidar { self.meshArea = area }
+                if self.reconstructing {
+                    self.reconstructing = false
+                    self.runSession()
+                }
+            }
+        }
+        show(lidar ? "场景已保存，之后录的素材都带着这份网格" : "跟踪点已保存，之后录的素材都带着它们")
+    }
+
+    // MARK: Simulator (no ARKit)
+
+    private func startSimulation() {
+        isSimulated = true
+        isRunning = false
+        tracking = TrackingSummary(good: true, short: "跟踪稳定", title: "", hint: "")
+        formatWidth = 3840
+        formatHeight = 2160
+        formatAspect = 16.0 / 9.0
+        nativeFPS = 30
+        simulateFormat()
+        let room = SimulatedRoom.shared
+        aim = AimInfo(surface: "桌面", distance: room.aimDistance, onPlane: true, point: room.aimPoint)
+        markers = room.markers.enumerated().map { index, p in
+            MarkerInfo(name: Self.nullPrefix + String(format: "%02d", index + 1), anchorID: UUID(), position: p,
+                       distance: simd_distance(p, room.camera.position), surface: index == 0 ? "桌面" : "地面")
+        }
+        pointCount = room.points.count
+        planeCount = room.planes.count
+        cameraPosition = room.camera.position
+        scene3D.update { s in
+            s.points = room.points
+            s.pointsVersion += 1
+            for (id, piece) in room.planes { s.planes[id] = piece }
+            s.planesVersion += 1
+            s.camera = room.camera
+            s.path = room.path
+            s.pathDimmed = true
+            s.pathVersion += 1
+        }
+        syncMarkers3D()
+        print("[CamTrackAE] no ARKit: showing the simulated scene")
+    }
+
+    private func simulateFormat() {
+        let option = VideoFormatCatalog.option(for: settings.formatKey)
+        formatWidth = option?.width ?? 3840
+        formatHeight = option?.height ?? 2160
+        nativeFPS = option?.fps ?? 30
+        formatAspect = CGFloat(formatWidth) / CGFloat(max(formatHeight, 1))
+        updateFormatText()
+        updateRemaining()
+    }
+
+    private func simulateCamera(rotation: DisplayRotation) {
+        var camera = SimulatedRoom.shared.camera
+        camera.rotation = rotation
+        if rotation.swapsAxes {
+            // Portrait: the same phone held upright looks a little further down at the table.
+            camera.transform = SimulatedRoom.shared.portraitTransform
+        }
+        let pose = camera
+        scene3D.update { $0.camera = pose }
+        cameraPosition = pose.position
+    }
+
+    private func simulatePlaceMarker() {
+        guard let aim = aim else { return }
+        let jitter = SIMD3<Float>(Float(markers.count % 3) * 0.12 - 0.12, 0, Float(markers.count % 2) * 0.1)
+        let name = nextMarkerName()
+        markers.append(MarkerInfo(name: name, anchorID: UUID(), position: aim.point + jitter, distance: aim.distance, surface: aim.surface))
+        syncMarkers3D()
+        show("已放置 \(name)，\(aim.text)")
+    }
+
+    private func simulateScanStart() {
+        scanState = .scanning
+        scene3D.update { $0.scanning = true }
+        if simulatedMeshQueue.isEmpty && meshArea == 0 {
+            simulatedMeshQueue = SimulatedRoom.shared.meshPieces
+        }
+        simulationTimer?.invalidate()
+        simulationTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            self?.simulateScanStep()
+        }
+    }
+
+    private func simulateScanStep() {
+        guard scanState == .scanning else {
+            simulationTimer?.invalidate()
+            return
+        }
+        scanCoverage = min(1, scanCoverage + 0.035)
+        guard !simulatedMeshQueue.isEmpty else { return }
+        let batch = Array(simulatedMeshQueue.prefix(2))
+        simulatedMeshQueue.removeFirst(batch.count)
+        var added = 0.0
+        for (_, piece) in batch {
+            added += Double(MeshExtractor.area(vertices: piece.vertices, triangles: piece.triangles))
+        }
+        meshArea += added
+        scene3D.update { s in
+            for (id, piece) in batch { s.meshes[id] = piece }
+            s.meshVersion += 1
+        }
+    }
+
     // MARK: Misc
 
     func show(_ message: String) {
@@ -541,7 +1057,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         let token = toastToken
         toast = message
         print("[CamTrackAE] \(message)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self = self, self.toastToken == token else { return }
             self.toast = nil
         }

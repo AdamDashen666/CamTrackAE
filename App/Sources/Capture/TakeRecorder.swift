@@ -19,7 +19,6 @@ struct RecorderConfig {
     var audioFormat: CMFormatDescription?
     var lensAperture: Float?
     var exportOptions: AEExportOptions
-    var includeMesh: Bool
     var isDemo: Bool
     var deviceModel: String
     var systemVersion: String
@@ -61,6 +60,8 @@ final class TakeRecorder {
     private(set) var failure: Error?
     private(set) var duplicatedCount = 0
     private(set) var skippedCount = 0
+    /// Tracking quality of the delivered frames so far, run-length encoded (for the live tracking ribbon).
+    private(set) var trackingRuns: [TrackRun] = []
 
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -161,6 +162,12 @@ final class TakeRecorder {
             let duplicate = slot != index
             frames.append(Self.sample(from: meta, index: slot, duplicate: duplicate))
             if duplicate { duplicatedCount += 1 }
+            let limited = meta.tracking != 0
+            if let last = trackingRuns.last, last.limited == limited {
+                trackingRuns[trackingRuns.count - 1].count += 1
+            } else {
+                trackingRuns.append(TrackRun(limited: limited, count: 1))
+            }
             lastIndex = slot
             slot += 1
         }
@@ -356,9 +363,11 @@ final class TakeRecorder {
 
     // MARK: Finish
 
-    /// Closes the video and writes camera.json, summary.json, the AE script and README.txt.
+    /// Closes the video and writes camera.json, summary.json, the AE script, README.txt and, when there are any,
+    /// the feature points (points.ply) and the scanned scene mesh (scene_mesh.obj).
     /// The completion runs on an arbitrary queue.
-    func finish(nulls: [NullRecord], planes: [PlaneRecord], meshes: [MeshData], completion: @escaping (Result<TakeInfo, Error>) -> Void) {
+    func finish(nulls: [NullRecord], planes: [PlaneRecord], meshes: [MeshData], points: [SIMD3<Float>],
+                completion: @escaping (Result<TakeInfo, Error>) -> Void) {
         guard !finished else { return }
         finished = true
         if let error = failure {
@@ -387,7 +396,15 @@ final class TakeRecorder {
                     try OBJWriter.write(meshes, to: config.directory.appendingPathComponent(TakeStorage.meshFileName))
                     meshFile = TakeStorage.meshFileName
                 }
-                let info = makeInfo(frames: samples, nulls: nulls, planes: planes, meshFile: meshFile, hasAudio: hasAudio)
+                var pointsFile: String?
+                if !points.isEmpty {
+                    try PointCloudIO.writePLY(points, to: config.directory.appendingPathComponent(TakeStorage.pointsFileName))
+                    pointsFile = TakeStorage.pointsFileName
+                }
+                var info = makeInfo(frames: samples, nulls: nulls, planes: planes, meshFile: meshFile, hasAudio: hasAudio)
+                info.pointsFile = pointsFile
+                info.pointCount = points.isEmpty ? nil : points.count
+                info.meshArea = meshes.isEmpty ? nil : PointCloudIO.area(of: meshes)
                 try TakeStorage.save(info, in: config.directory)
                 try ExportPackager.writeScript(info: info, options: config.exportOptions, directory: config.directory)
                 try ExportPackager.writeReadme(info: info, options: config.exportOptions, directory: config.directory)

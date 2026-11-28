@@ -81,7 +81,7 @@ final class RecorderTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let config = RecorderConfig(directory: directory, takeName: "Gap", fps: 30, nativeFPS: 30, codec: .h264, quality: .standard,
                                     rotation: .r0, realTime: false, audioFormat: nil, lensAperture: nil,
-                                    exportOptions: AEExportOptions(), includeMesh: false, isDemo: true,
+                                    exportOptions: AEExportOptions(), isDemo: true,
                                     deviceModel: "test", systemVersion: "test", appVersion: "test")
         let recorder = TakeRecorder(config: config)
         // Captures at frames 0, 1, 2, then 5 (3 and 4 dropped), plus one early duplicate.
@@ -99,7 +99,7 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(recorder.skippedCount, 1)
         let finished = expectation(description: "finished")
         var saved: TakeInfo?
-        recorder.finish(nulls: [], planes: [], meshes: []) { result in
+        recorder.finish(nulls: [], planes: [], meshes: [], points: []) { result in
             saved = try? result.get()
             finished.fulfill()
         }
