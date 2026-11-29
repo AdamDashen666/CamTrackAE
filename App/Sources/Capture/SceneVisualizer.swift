@@ -19,6 +19,8 @@ final class SceneVisualizer: NSObject, ARSCNViewDelegate {
     private let nodeLock = NSLock()
     private var markerNodes: [SCNNode] = []
     private var planeNodes: [SCNNode] = []
+    /// When each plane's overlay was last rebuilt.
+    private var lastFill: [ObjectIdentifier: CFTimeInterval] = [:]
     private let featureNode = SCNNode()
     private var featureInstalled = false
     private var lastFeatureUpdate: TimeInterval = 0
@@ -84,6 +86,15 @@ final class SceneVisualizer: NSObject, ARSCNViewDelegate {
 
     func renderer(_ renderer: SCNSceneRenderer, didUpdate node: SCNNode, for anchor: ARAnchor) {
         guard let plane = anchor as? ARPlaneAnchor else { return }
+        // ARKit updates a growing plane many times a second, and this runs on the render thread right before a
+        // frame: rebuild a plane's overlay at most four times a second.
+        let now = CACurrentMediaTime()
+        let key = ObjectIdentifier(node)
+        nodeLock.lock()
+        let due = now - (lastFill[key] ?? 0) >= 0.25
+        if due { lastFill[key] = now }
+        nodeLock.unlock()
+        guard due else { return }
         fill(node, with: plane)
         node.isHidden = !showPlanes
     }
@@ -92,6 +103,7 @@ final class SceneVisualizer: NSObject, ARSCNViewDelegate {
         nodeLock.lock()
         markerNodes.removeAll { $0.parent == nil || $0.parent === node }
         planeNodes.removeAll { $0 === node }
+        lastFill[ObjectIdentifier(node)] = nil
         nodeLock.unlock()
     }
 

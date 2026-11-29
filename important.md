@@ -21,6 +21,14 @@
   非原生帧率由 TakeRecorder 从更快的原生帧里按时间取最近的帧。
 - ARKit 出错的具体硬件在 NSUnderlyingErrorKey 里：CMErrorDomain = 运动传感器，AVFoundationErrorDomain = 相机或麦克风。
   拍摄页会显示整条错误码，用户截图就能看出来。
+- 对正在运行的 ARSession 直接 run 新配置（换画面格式等），在用户 iPhone 上每次都报一次 “Required sensor failed”，
+  而停掉的会话重新 run 正常：所以 `runSession` 先 pause，0.4 秒后再 run（连续改设置只启动一次）。
+
+## 拍摄页性能（用户真机反馈“超级卡”后改的）
+- 整个拍摄页观察 ARCaptureController，它的任何 @Published 变化都会重算整页。每秒变很多次的值（准星、位置、点数、
+  扫描和录制进度）放在 `LiveReadout`，只让显示它们的小视图观察；赋值前比较屏幕上显示的值，没变就不发布。
+- 实时 AR 画面不要加 SwiftUI 的 clipShape / shadow（每帧多一次全屏离屏渲染）：小窗圆角用 view.layer.cornerRadius，
+  阴影画在背后的形状上。ARSCNView 不开 rendersContinuously，帧率跟画面格式。
 
 ## SwiftUI / SceneKit 的坑（都在 CI 上踩过）
 - body 里不要读 UIKit 布局状态（例如 `UIWindow.safeAreaInsets`）：会出 “AttributeGraph: cycle detected”，

@@ -70,27 +70,7 @@ struct HUDView: View {
     }
 
     private var timecodeCell: some View {
-        HStack(spacing: 7) {
-            if capture.isRecording {
-                TimelineView(.periodic(from: .now, by: 0.5)) { context in
-                    let on = Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
-                    Circle().fill(Theme.tally).frame(width: 8, height: 8).opacity(on ? 1 : 0.25)
-                }
-                Text(Self.timecode(frames: capture.recordedFrames, fps: capture.recordFPS))
-                    .foregroundColor(Theme.tally)
-                    .fixedSize()
-                    .accessibilityIdentifier("timecode")
-            } else {
-                Circle().fill(Theme.ink3).frame(width: 8, height: 8)
-                Text(capture.isFinishing ? "正在保存" : "待机").fixedSize()
-                    .accessibilityIdentifier("timecode")
-            }
-            TrackRibbon(runs: capture.isRecording || capture.isFinishing ? capture.trackRuns : [],
-                        capacity: max(1, capture.recordFPS * 60))
-                .frame(minWidth: 40)
-        }
-        .padding(.horizontal, 13)
-        .frame(maxWidth: .infinity)
+        TimecodeCell(capture: capture, live: capture.live)
     }
 
     private var option: VideoFormatOption? { VideoFormatCatalog.option(for: settings.formatKey) }
@@ -129,6 +109,36 @@ struct HUDView: View {
         let rate = max(fps, 1)
         let seconds = frames / rate
         return String(format: "%02d:%02d:%02d:%02d", seconds / 3600, (seconds / 60) % 60, seconds % 60, frames % rate)
+    }
+}
+
+/// Timecode and tracking ribbon: redrawn on every recorded frame count, without redrawing the rest of the HUD.
+private struct TimecodeCell: View {
+    @ObservedObject var capture: ARCaptureController
+    @ObservedObject var live: LiveReadout
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if capture.isRecording {
+                TimelineView(.periodic(from: .now, by: 0.5)) { context in
+                    let on = Int(context.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
+                    Circle().fill(Theme.tally).frame(width: 8, height: 8).opacity(on ? 1 : 0.25)
+                }
+                Text(HUDView.timecode(frames: live.recordedFrames, fps: capture.recordFPS))
+                    .foregroundColor(Theme.tally)
+                    .fixedSize()
+                    .accessibilityIdentifier("timecode")
+            } else {
+                Circle().fill(Theme.ink3).frame(width: 8, height: 8)
+                Text(capture.isFinishing ? "正在保存" : "待机").fixedSize()
+                    .accessibilityIdentifier("timecode")
+            }
+            TrackRibbon(runs: capture.isRecording || capture.isFinishing ? live.trackRuns : [],
+                        capacity: max(1, capture.recordFPS * 60))
+                .frame(minWidth: 40)
+        }
+        .padding(.horizontal, 13)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -286,7 +296,7 @@ struct ActionRail: View {
     @ViewBuilder
     private var bigButton: some View {
         if mode3D && !capture.isRecording && !capture.isFinishing {
-            ScanButton(state: capture.scanState, coverage: capture.scanCoverage) {
+            LiveScanButton(live: capture.live, state: capture.scanState) {
                 capture.toggleScan()
             }
         } else {
@@ -436,6 +446,17 @@ struct RecordButton: View {
 }
 
 /// In the 3D view the big button scans the scene; its ring fills green with the coverage.
+/// The scan button with the coverage of the running scan (observes only the live readout).
+private struct LiveScanButton: View {
+    @ObservedObject var live: LiveReadout
+    let state: ScanState
+    let action: () -> Void
+
+    var body: some View {
+        ScanButton(state: state, coverage: live.scanCoverage, action: action)
+    }
+}
+
 struct ScanButton: View {
     let state: ScanState
     let coverage: Double
@@ -474,8 +495,10 @@ struct ScanButton: View {
 
 /// Crosshair in the middle of the picture; its corners light up over a detected plane, the label says what it hits.
 struct ReticleView: View {
-    let aim: AimInfo?
+    @ObservedObject var live: LiveReadout
     let compact: Bool
+
+    private var aim: AimInfo? { live.aim }
 
     var body: some View {
         ZStack {
@@ -523,7 +546,9 @@ struct ReticleView: View {
 
 /// Camera position in ARKit meters.
 struct ReadoutView: View {
-    let position: SIMD3<Float>?
+    @ObservedObject var live: LiveReadout
+
+    private var position: SIMD3<Float>? { live.cameraPosition }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -551,6 +576,7 @@ struct ReadoutView: View {
 /// Shows the roomiest variant that fits the width it is offered (in portrait: the strip left of the small picture).
 struct Legend3DView: View {
     @ObservedObject var capture: ARCaptureController
+    @ObservedObject var live: LiveReadout
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -578,7 +604,7 @@ struct Legend3DView: View {
             cell(s) {
                 RoundedRectangle(cornerRadius: 2).fill(Theme.points).frame(width: 7, height: 7)
                 Text("跟踪点")
-                Text(Self.countText(capture.pointCount, short: s.short)).fontWeight(.semibold).foregroundColor(Theme.ink)
+                Text(Self.countText(live.pointCount, short: s.short)).fontWeight(.semibold).foregroundColor(Theme.ink)
             }
             if capture.scanState == .idle {
                 divider
@@ -587,7 +613,7 @@ struct Legend3DView: View {
                         Rectangle().strokeBorder(Color.white.opacity(0.8), lineWidth: 1.3).frame(width: 11, height: 8)
                     }
                     Text("平面")
-                    Text("\(capture.planeCount)").fontWeight(.semibold).foregroundColor(Theme.ink)
+                    Text("\(live.planeCount)").fontWeight(.semibold).foregroundColor(Theme.ink)
                 }
                 divider
                 cell(s) {
@@ -605,14 +631,14 @@ struct Legend3DView: View {
                             Triangle().fill(Color(red: 0.84, green: 0.86, blue: 0.9).opacity(0.55)).frame(width: 10, height: 9)
                         }
                         Text("网格")
-                        Text(String(format: "%.1f", capture.meshArea)).fontWeight(.semibold).foregroundColor(Theme.ink)
+                        Text(String(format: "%.1f", live.meshArea)).fontWeight(.semibold).foregroundColor(Theme.ink)
                         Text("m²")
                     }
                 }
                 divider
                 cell(s) {
                     Text("覆盖")
-                    Text("\(Int((capture.scanCoverage * 100).rounded()))%").fontWeight(.semibold).foregroundColor(Theme.ink)
+                    Text("\(Int((live.scanCoverage * 100).rounded()))%").fontWeight(.semibold).foregroundColor(Theme.ink)
                 }
             }
         }
@@ -650,6 +676,7 @@ struct Legend3DView: View {
 /// What to do next in the 3D view: start a scan, keep moving, or go back and record.
 struct ScanTipView: View {
     @ObservedObject var capture: ARCaptureController
+    @ObservedObject var live: LiveReadout
     let back: () -> Void
 
     var body: some View {
@@ -679,17 +706,17 @@ struct ScanTipView: View {
     }
 
     private var message: Text {
-        let coverage = Int((capture.scanCoverage * 100).rounded())
+        let coverage = Int((live.scanCoverage * 100).rounded())
         switch capture.scanState {
         case .idle:
             return Text("要先建高精度场景？按右边的扫描键，然后慢慢移动手机")
         case .scanning:
-            return Text(capture.scanCoverage < 0.95 ? "慢慢移动手机，扫过要放东西的地面、桌面和墙" : "覆盖已经够了，再按一次扫描键结束")
+            return Text(live.scanCoverage < 0.95 ? "慢慢移动手机，扫过要放东西的地面、桌面和墙" : "覆盖已经够了，再按一次扫描键结束")
         case .done:
             if capture.hasLiDAR || capture.isSimulated {
-                return Text("扫描完成：网格 ") + Text(String(format: "%.1f m²", capture.meshArea)).bold() + Text("，覆盖 ") + Text("\(coverage)%").bold()
+                return Text("扫描完成：网格 ") + Text(String(format: "%.1f m²", live.meshArea)).bold() + Text("，覆盖 ") + Text("\(coverage)%").bold()
             }
-            return Text("扫描完成：跟踪点 ") + Text(capture.pointCount.formatted()).bold() + Text("，覆盖 ") + Text("\(coverage)%").bold()
+            return Text("扫描完成：跟踪点 ") + Text(live.pointCount.formatted()).bold() + Text("，覆盖 ") + Text("\(coverage)%").bold()
         }
     }
 }

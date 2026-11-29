@@ -77,7 +77,7 @@ private struct CaptureCanvas: View {
         ZStack(alignment: .topLeading) {
             Color.black
             // Always in the view tree (shown or hidden), so it never depends on an insertion transition.
-            Viewer3DLayer(viewer: viewer, capture: capture, layout: layout)
+            Viewer3DLayer(viewer: viewer, live: capture.live, layout: layout)
                 .opacity(mode3D ? 1 : 0)
                 .allowsHitTesting(mode3D)
                 .accessibilityHidden(!mode3D)
@@ -120,14 +120,18 @@ private struct CaptureCanvas: View {
 
     // MARK: Live picture
 
+    /// No clip or shadow on the live picture itself: SwiftUI would draw the camera image offscreen once more on every
+    /// frame (full screen outside the 3D view). The AR view rounds its own corners, and the small picture's shadow
+    /// comes from a plain shape behind it.
     private func viewfinder(_ l: CaptureLayout) -> some View {
         let rect = mode3D ? l.pip : l.main
         let corner: CGFloat = mode3D ? 14 : 0
         return ZStack {
             if ARCaptureController.isSupported {
-                ARViewContainer(controller: capture)
+                ARViewContainer(controller: capture, cornerRadius: corner)
             } else {
                 SimulatedFeed(compact: mode3D)
+                    .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
             }
             Color.clear
                 .contentShape(Rectangle())
@@ -139,7 +143,7 @@ private struct CaptureCanvas: View {
                     }
                 }
                 .accessibilityIdentifier(mode3D ? "pip" : "viewfinder")
-            ReticleView(aim: capture.aim, compact: mode3D)
+            ReticleView(live: capture.live, compact: mode3D)
             if capture.isRecording {
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(Theme.tally, lineWidth: 2)
@@ -158,10 +162,14 @@ private struct CaptureCanvas: View {
             }
         }
         .frame(width: rect.width, height: rect.height)
-        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .background(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .fill(Color.black)
+                .shadow(color: .black.opacity(0.7), radius: 14, y: 8)
+                .opacity(mode3D ? 1 : 0)
+        )
         .overlay(RoundedRectangle(cornerRadius: corner, style: .continuous)
             .strokeBorder(Color.white.opacity(mode3D ? 0.7 : 0), lineWidth: 1.5))
-        .shadow(color: .black.opacity(mode3D ? 0.7 : 0), radius: 14, y: 8)
         .offset(x: rect.minX, y: rect.minY)
         .animation(.spring(response: 0.36, dampingFraction: 0.88), value: mode3D)
     }
@@ -188,13 +196,13 @@ private struct CaptureCanvas: View {
             .frame(width: full.width, height: full.height, alignment: l.landscape ? .trailing : .bottom)
 
         if !mode3D {
-            ReadoutView(position: capture.cameraPosition)
+            ReadoutView(live: capture.live)
                 .padding(.leading, l.landscape ? max(142, l.main.minX + 16) : 18)
                 .padding(.bottom, l.landscape ? 15 : 210)
                 .frame(width: full.width, height: full.height, alignment: .bottomLeading)
         } else {
             // Portrait: only the strip left of the small picture (8 pt clear of it).
-            Legend3DView(capture: capture)
+            Legend3DView(capture: capture, live: capture.live)
                 .frame(maxWidth: l.landscape ? .infinity : max(150, l.pip.minX - 14 - 8), alignment: .leading)
                 .padding(.leading, l.landscape ? 142 : 14)
                 .padding(.top, l.landscape ? 56 : 140)
@@ -203,7 +211,7 @@ private struct CaptureCanvas: View {
                 .padding(.bottom, l.landscape ? 20 : 214)
                 .frame(width: full.width, height: full.height, alignment: .bottom)
             if !capture.isRecording && !cautious {
-                ScanTipView(capture: capture) { set3D(false) }
+                ScanTipView(capture: capture, live: capture.live) { set3D(false) }
                     .frame(maxWidth: l.landscape ? 520 : 370)
                     .padding(.top, l.landscape ? 100 : 330)
                     .frame(width: full.width, height: full.height, alignment: .top)
@@ -349,7 +357,7 @@ private struct CaptureCanvas: View {
 /// The 3D view behind the controls; outside the live picture's frame the follow view is dimmed.
 private struct Viewer3DLayer: View {
     @ObservedObject var viewer: Scene3DController
-    @ObservedObject var capture: ARCaptureController
+    let live: LiveReadout
     let layout: CaptureLayout
 
     var body: some View {
@@ -359,7 +367,7 @@ private struct Viewer3DLayer: View {
                 FrameMask(hole: layout.main)
                     .fill(Color.black.opacity(0.5), style: FillStyle(eoFill: true))
                     .allowsHitTesting(false)
-                ReticleView(aim: capture.aim, compact: false)
+                ReticleView(live: live, compact: false)
                     .position(x: layout.main.midX, y: layout.main.midY)
             }
             if AppBootstrap.isUITesting {

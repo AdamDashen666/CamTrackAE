@@ -10,6 +10,7 @@ iPhone/iPad App：ARKit 世界跟踪 + 录视频（最高 4K30 / HD60），逐�
   没有 ARKit（模拟器）时 `startSimulation()` 用 `Demo/SimulatedRoom.swift` 的演示房间，录制禁用，其他都能点。
   会话失败时按 `SessionFailure.swift` 的 `SessionRecoveryPolicy` 自动重启（照原样且关手动快门 → 关录音 → 停下，显示原因、
   错误链和“重试”）；模拟器里环境变量 `SIMULATE_SESSION_FAILURE=1` 直接显示停下的状态（UI 测试用）。
+  改配置时 `runSession` 先 pause 再 run（`isSwitching`）。高频显示值在 `LiveReadout.swift`（见 important.md 的性能一节）。
 - `App/Sources/Capture/TakeRecorder.swift`：AVAssetWriter，恒定帧率时间轴（帧 i 在 i/fps；相机比时间轴快时每格取时间最近的
   一帧（`slot(elapsed:fps:nativeFPS:)`），掉帧用下一帧补，位姿跟着画面）、
   逐帧跟踪状态的游程（HUD 跟踪条）、收尾写 camera.json/summary.json/jsx/README/points.ply/scene_mesh.obj。
@@ -41,8 +42,10 @@ iPhone/iPad App：ARKit 世界跟踪 + 录视频（最高 4K30 / HD60），逐�
 - 新界面（按用户确认的 HTML Demo 第四版）已实现并交付。
 - 真机第一次反馈（灵动岛 iPhone）：一启动就“跟踪不可用 / AR 会话出错：Required sensor failed.”，当时选 720p 30 fps
   （该格式原生 60 fps；旧版不管什么格式，启动 0.8 秒后都会锁一次相机帧时长，用户说所有格式都出错）。已改（commit 46f0555）：
-  不再改帧时长；会话失败自动重启，停下时显示错误链。CI 全部通过（run 46220189309，commit 4293fc7），新 IPA 已交付。
-  **等用户装新版确认**；若仍失败，看拍摄页的错误码：CoreMotion = 运动传感器，AVFoundation = 相机或麦克风。
+  不再改帧时长；会话失败自动重启，停下时显示错误链。之后用户已能正常使用（启动不再报错）。
+- 真机第二次反馈：每次改画质都先报错一次再自动恢复；整体非常卡。已改：改配置先 pause 再 run；拍摄页性能（LiveReadout、
+  去掉实时画面的离屏渲染、AR 视图按格式帧率绘制、平面和点云重建限频、剩余空间查询移出主线程、3D 视图 30 fps）。
+  **等用户装新版确认卡顿是否改善**；仍卡的话下一步考虑 Liquid Glass 用 GlassEffectContainer、默认格式从 4K 改为 1440p。
 - 未验证（需要真机）：ARKit 录制、24/25/48/50 抽帧的观感、曝光锁定、音频同步、扫描（网格、覆盖率、扫描后关重建是否卡顿、
   4K 格式下能否开重建）、准星射线检测和平面分类名、AE 2024+ 导入 OBJ 网格的位置和比例（脚本假设 1 单位 = 1 像素，Orientation 180,0,0）。
 

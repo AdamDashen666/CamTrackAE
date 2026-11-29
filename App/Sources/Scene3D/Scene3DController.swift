@@ -45,6 +45,7 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
 
     // Render-thread state.
     private var appliedPoints = -1
+    private var lastPointsBuild: TimeInterval = -10
     private var appliedPlanes = -1
     private var appliedShowPlanes = true
     private var appliedMesh = -1
@@ -103,11 +104,12 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
     private func makeView() -> SCNView {
         let v = SCNView(frame: .zero, options: nil)
         v.backgroundColor = background
-        // UI tests run two simulators side by side on one CI machine, recording the screen: a 60 fps, 4× multisampled
-        // 3D view there made UI queries time out. Real devices keep the full quality.
+        // 30 fps is enough for a view that follows the camera (ARKit delivers 30 or 60 frames a second) and halves
+        // the GPU load next to the live AR view. UI tests run two simulators side by side on one CI machine, recording
+        // the screen: there a 4× multisampled view made UI queries time out.
         let light = AppBootstrap.isUITesting
         v.antialiasingMode = light ? .none : .multisampling4X
-        v.preferredFramesPerSecond = light ? 15 : 60
+        v.preferredFramesPerSecond = light ? 15 : 30
         v.allowsCameraControl = false
         // One accessibility element instead of SceneKit's element per node (that list makes UI-test snapshots slow).
         v.isAccessibilityElement = true
@@ -247,7 +249,8 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
         let dt = Float(min(0.1, max(0, time - (lastTime ?? time))))
         lastTime = time
         frameCounter += 1
-        if time - lastStatsTime >= 1 {
+        // The frame count is only shown in UI-test screenshots; publishing it would redraw the 3D layer every second.
+        if AppBootstrap.isUITesting && time - lastStatsTime >= 1 {
             lastStatsTime = time
             let frames = frameCounter
             DispatchQueue.main.async { self.renderedFrames = frames }
@@ -349,8 +352,10 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
     }
 
     private func applyContent(_ s: Scene3DState, time: TimeInterval) {
-        if s.pointsVersion != appliedPoints {
+        // Rebuilding the cloud (up to 150 000 points) costs a frame: at most twice a second.
+        if s.pointsVersion != appliedPoints && time - lastPointsBuild >= 0.5 {
             appliedPoints = s.pointsVersion
+            lastPointsBuild = time
             pointsNode.geometry = s.points.isEmpty ? nil
                 : SceneGeometry.points(s.points, color: Palette.points, minRadius: 1.1, maxRadius: 2.2)
         }
