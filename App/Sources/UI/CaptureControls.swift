@@ -56,7 +56,7 @@ struct HUDView: View {
         Rectangle().fill(Theme.hair).frame(width: 1)
     }
 
-    private var cautious: Bool { (capture.isRunning || capture.isSimulated) && !capture.tracking.good }
+    private var cautious: Bool { capture.trackingAlert }
 
     private var trackCell: some View {
         HStack(spacing: 7) {
@@ -714,6 +714,42 @@ struct AttentionView: View {
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("attention")
+    }
+}
+
+/// The AR session stopped: why, what to do, the error codes (for reports) and a retry button.
+struct SessionFailureView: View {
+    let failure: SessionFailure
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Text(failure.title).font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.caution)
+            Text(failure.hint).font(.system(size: 12.5)).foregroundColor(Theme.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(failure.codes).font(.system(size: 11).monospacedDigit()).foregroundColor(Theme.ink3)
+                .accessibilityIdentifier("sessionFailureCodes")
+            // The glass stays on the container: inside a button's label it would swallow the tap (iOS 26).
+            Button(action: retry) {
+                Text("重试")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 7)
+                    .background(Capsule().fill(Color.white.opacity(0.16)))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 3)
+            .accessibilityIdentifier("retrySession")
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .frame(maxWidth: 330)
+        .glass(cornerRadius: 18)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("sessionFailure")
     }
 }
 

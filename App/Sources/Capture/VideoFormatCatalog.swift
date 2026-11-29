@@ -139,11 +139,12 @@ enum VideoFormatCatalog {
         return groups
     }
 
-    /// The format to use for `fps` at the resolution of `group`: a native format with that frame rate if there
-    /// is one, otherwise the slowest faster format with the frame rate locked down (fpsOverride).
+    /// The format to use for `fps` at the resolution of `group`: a native format with that frame rate if there is
+    /// one, otherwise the fastest format, whose captures the recorder thins out to `fps` (fpsOverride). The camera's
+    /// own frame rate is never changed under ARKit; from 60 fps every delivered frame is within 1/120 s of its time.
     static func choice(for fps: Int, in group: ResolutionGroup) -> (key: String, fpsOverride: Int)? {
         if let exact = group.options.first(where: { $0.fps == fps }) { return (exact.key, 0) }
-        guard let faster = group.options.filter({ $0.fps > fps }).min(by: { $0.fps < $1.fps }) else { return nil }
-        return (faster.key, fps)
+        guard group.best.fps > fps else { return nil }
+        return (group.best.key, fps)
     }
 }

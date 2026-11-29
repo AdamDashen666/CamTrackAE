@@ -87,7 +87,7 @@ struct CaptureSettingsPanel: View {
                     }
                 }
                 .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.06)))
-                Text("ARKit 跟踪时 4K 最高 30 fps，要 60 fps 请选 1440p 或 1080p。24、25、48、50 fps 通过锁定相机帧时长实现。")
+                Text("ARKit 跟踪时 4K 最高 30 fps，要 60 fps 请选 1440p 或 1080p。24、25、48、50 fps 从 30 或 60 fps 的画面里按时间取最近的一帧，动作会有轻微的不均匀；要最顺滑请用 30 或 60 fps。")
                     .font(.system(size: 12))
                     .foregroundColor(Theme.ink3)
                     .lineSpacing(3)

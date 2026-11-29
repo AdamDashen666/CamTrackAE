@@ -84,6 +84,26 @@ final class CamTrackUITests: UITestCase {
         app.buttons["panelDone"].tap()
     }
 
+    /// A stopped AR session (the app fakes one in the simulator): the card says why, shows the codes and retries.
+    func testSessionFailureShowsRetry() {
+        XCUIDevice.shared.orientation = .portrait
+        app.terminate()
+        app.launchEnvironment["SIMULATE_SESSION_FAILURE"] = "1"
+        app.launch()
+        let retry = app.buttons["retrySession"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 20), "a stopped session offers a retry")
+        let codes = app.staticTexts["sessionFailureCodes"]
+        XCTAssertTrue(codes.exists)
+        XCTAssertEqual(codes.label, "ARKit 102 · AVFoundation -11819")
+        XCTAssertEqual(app.staticTexts["trackingState"].label, "相机停止")
+        snap("01-session-failure")
+        retry.tap()
+        expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: retry)
+        waitForExpectations(timeout: 20)
+        XCTAssertEqual(app.staticTexts["trackingState"].label, "跟踪稳定")
+        snap("02-after-retry")
+    }
+
     func testLibraryExportFlow() {
         XCUIDevice.shared.orientation = .portrait
         let library = app.buttons["openLibrary"]

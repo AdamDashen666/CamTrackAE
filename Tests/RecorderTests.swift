@@ -112,6 +112,45 @@ final class RecorderTests: XCTestCase {
         XCTAssertNil(info.frames[5].d)
     }
 
+    /// A 60 fps camera delivered at 24 fps: every frame is a real capture (no repeats), the one nearest its time.
+    func testFasterCameraIsThinnedToTheTimeline() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("camtrack-thin-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let directory = base.appendingPathComponent("Thin", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let config = RecorderConfig(directory: directory, takeName: "Thin", fps: 24, nativeFPS: 60, codec: .h264, quality: .standard,
+                                    rotation: .r0, realTime: false, audioFormat: nil, lensAperture: nil,
+                                    exportOptions: AEExportOptions(), isDemo: true,
+                                    deviceModel: "test", systemVersion: "test", appVersion: "test")
+        let recorder = TakeRecorder(config: config)
+        let jitter = 0.0004
+        for k in 0..<60 {
+            let buffer = try DemoTakeGenerator.makeBuffer()
+            DemoTakeGenerator.render(frame: k, into: buffer)
+            var meta = DemoTakeGenerator.frameMeta(k)
+            meta.timestamp = 200 + Double(k) / 60 + (k == 0 ? 0 : jitter * sin(Double(k) * 12.9898))
+            recorder.append(pixelBuffer: buffer, meta: meta)
+        }
+        XCTAssertNil(recorder.failure)
+        XCTAssertEqual(recorder.writtenFrames, 24)
+        XCTAssertEqual(recorder.duplicatedCount, 0)
+        let finished = expectation(description: "finished")
+        var saved: TakeInfo?
+        recorder.finish(nulls: [], planes: [], meshes: [], points: []) { result in
+            saved = try? result.get()
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 30)
+        let info = try XCTUnwrap(saved)
+        XCTAssertEqual(info.fps, 24)
+        XCTAssertEqual(info.frames.map { $0.i }, Array(0..<24))
+        for frame in info.frames {
+            XCTAssertNil(frame.d)
+            XCTAssertLessThanOrEqual(abs(frame.t - 200 - Double(frame.i) / 24), 0.5 / 60 + 2 * jitter + 1e-9, "frame \(frame.i)")
+        }
+        XCTAssertTrue(info.notes.contains { $0.contains("60 fps") }, "README says the video was thinned out")
+    }
+
     /// Copies a recorded demo take next to the CI screenshots so it can be downloaded and opened in After Effects.
     private func saveArtifact(_ directory: URL) {
         guard let root = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"], !root.isEmpty else { return }

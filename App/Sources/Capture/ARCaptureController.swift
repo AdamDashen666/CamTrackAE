@@ -92,6 +92,10 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     @Published private(set) var meshArea: Double = 0
     @Published private(set) var toast: String?
     @Published private(set) var thermalWarning = false
+    /// The AR session stopped and the automatic restarts gave up: the capture screen says why and offers a retry.
+    @Published private(set) var sessionFailure: SessionFailure?
+    /// The AR session failed and is being started again.
+    @Published private(set) var isRestarting = false
     /// No ARKit (simulator): the capture screen shows a demo scene and recording is disabled.
     @Published private(set) var isSimulated = false
     let hasLiDAR: Bool
@@ -101,6 +105,11 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     private(set) lazy var viewer3D = Scene3DController(model: scene3D, allowsFollow: true, initialMode: .follow)
 
     var canRecord: Bool { Self.isSupported && isRunning && !isFinishing && scanState != .scanning }
+
+    /// The tracking state deserves the amber warning: limited tracking, a restart, or a stopped session.
+    var trackingAlert: Bool {
+        (isRunning || isSimulated || isRestarting || sessionFailure != nil) && !tracking.good
+    }
 
     private(set) lazy var sceneView: ARSCNView = self.makeSceneView()
     private let visualizer = SceneVisualizer()
@@ -125,8 +134,19 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     private var simulationTimer: Timer?
     private var simulatedMeshQueue: [(UUID, MeshPiece)] = []
     private var toldNoLiDAR = false
+    private var recovery = SessionRecoveryPolicy()
+    /// A restart is due (waits while a take is being saved).
+    private var restartPending = false
+    /// What the last restart turned off, for the message once the camera is back.
+    private var restartNote: [String] = []
+    /// Counts session runs (a stability check only applies to the run it was scheduled for).
+    private var runGeneration = 0
+    /// The running session captures sound.
+    private var audioActive = false
 
     // arQueue state.
+    /// The first frame of a restarted session tells the main thread the camera is back.
+    private var reportFirstFrame = false
     private var recorder: TakeRecorder?
     private var pendingStart: PendingStart?
     private var audioFormat: CMFormatDescription?
@@ -192,6 +212,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         startRemainingTimer()
         guard Self.isSupported else {
             startSimulation()
+            if ProcessInfo.processInfo.environment["SIMULATE_SESSION_FAILURE"] == "1" { simulateSessionFailure() }
             return
         }
         _ = sceneView
@@ -206,7 +227,25 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
             simulateFormat()
             return
         }
-        guard Self.isSupported, isRunning, !isRecording, !isFinishing else {
+        guard Self.isSupported, !isRecording, !isFinishing else {
+            updateRemaining()
+            return
+        }
+        let sessionChanged = newSettings.formatKey != old.formatKey || newSettings.hdr != old.hdr
+            || newSettings.audio != old.audio || newSettings.planeDetection != old.planeDetection
+        let shutterChanged = newSettings.shutter != old.shutter
+        // A new choice gets a fresh start: what a failed session turned off is tried again.
+        if sessionChanged || shutterChanged { recovery.reset() }
+        if sessionFailure != nil || isRestarting {
+            if sessionChanged || shutterChanged {
+                retrySession()
+            } else {
+                updateFormatText()
+                updateRemaining()
+            }
+            return
+        }
+        guard isRunning else {
             updateRemaining()
             return
         }
@@ -217,9 +256,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         if sessionKey(for: newSettings) != appliedSessionKey {
             runSession()
         } else {
-            if newSettings.fpsOverride != old.fpsOverride || newSettings.shutter != old.shutter {
-                scheduleDeviceSetup()
-            }
+            if shutterChanged { scheduleDeviceSetup() }
             updateFormatText()
             updateRemaining()
         }
@@ -248,8 +285,16 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     private func sessionKey(for s: CaptureSettings) -> String {
-        "\(s.formatKey ?? "auto")|\(s.hdr)|\(s.audio && micGranted)|\(s.planeDetection)|\(reconstructing && hasLiDAR)"
+        "\(s.formatKey ?? "auto")|\(s.hdr)|\(audioWanted(s))|\(s.planeDetection)|\(reconstructing && hasLiDAR)"
     }
+
+    /// Sound is captured unless it is off, not allowed, or turned off after a failed session.
+    private func audioWanted(_ s: CaptureSettings) -> Bool {
+        s.audio && micGranted && !recovery.audioOff
+    }
+
+    /// The manual shutter is used unless it is automatic or turned off after a failed session.
+    private var shutterActive: Bool { settings.shutter > 0 && !recovery.shutterOff }
 
     private func prepareMicrophone(_ completion: @escaping () -> Void) {
         guard settings.audio else {
@@ -286,7 +331,7 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         configuration.isLightEstimationEnabled = false
         configuration.environmentTexturing = .none
         configuration.isAutoFocusEnabled = true
-        configuration.providesAudioData = settings.audio && micGranted
+        configuration.providesAudioData = audioWanted(settings)
         if reconstructing && hasLiDAR {
             configuration.sceneReconstruction = .mesh
         }
@@ -303,15 +348,92 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         }
         updateFormatText()
         appliedSessionKey = sessionKey(for: settings)
+        audioActive = configuration.providesAudioData
+        runGeneration += 1
+        let restarting = isRestarting
         arQueue.async {
             self.audioFormat = nil
             self.fpsMeter = FPSMeter()
+            self.reportFirstFrame = restarting
         }
         session.run(configuration, options: [])
         isRunning = true
+        sessionFailure = nil
         updateRemaining()
         print("[CamTrackAE] session: \(formatText) audio=\(configuration.providesAudioData) mesh=\(reconstructing && hasLiDAR)")
         scheduleDeviceSetup()
+    }
+
+    // MARK: Failed sessions
+
+    /// arQueue → main. Restarts the session (see SessionRecoveryPolicy) or shows why it stopped.
+    private func handleSessionFailure(_ failure: SessionFailure) {
+        isRunning = false
+        aim = nil
+        restartPending = false
+        if isRecording { stopRecording() }
+        switch recovery.decide(after: failure, audioActive: audioActive, shutterActive: shutterActive) {
+        case .restart(let turnedOff):
+            isRestarting = true
+            sessionFailure = nil
+            restartNote = turnedOff
+            tracking = TrackingSummary(good: false, short: "正在重启", title: failure.title, hint: "正在重新启动相机…")
+            restartPending = true
+            let delay = Double(recovery.failuresInARow)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.attemptRestart() }
+        case .stop:
+            isRestarting = false
+            sessionFailure = failure
+            tracking = TrackingSummary(good: false, short: "相机停止", title: failure.title, hint: failure.hint)
+        }
+    }
+
+    /// Runs the session again once no take is being saved (finishUI calls it after saving).
+    private func attemptRestart() {
+        guard restartPending, !isFinishing else { return }
+        restartPending = false
+        runSession()
+    }
+
+    /// The first frame of a restarted session arrived.
+    private func sessionRecovered() {
+        guard isRestarting else { return }
+        isRestarting = false
+        show(restartNote.isEmpty ? "相机已恢复" : "相机已恢复，\(restartNote.joined(separator: "、"))已暂时关闭")
+        restartNote = []
+        let generation = runGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self = self, self.runGeneration == generation, self.isRunning else { return }
+            self.recovery.markStable()
+        }
+    }
+
+    /// The retry button: runs the session again with everything the user chose.
+    func retrySession() {
+        if isSimulated {
+            sessionFailure = nil
+            tracking = TrackingSummary(good: true, short: "跟踪稳定", title: "", hint: "")
+            return
+        }
+        guard Self.isSupported, sessionFailure != nil || isRestarting else { return }
+        recovery.reset()
+        sessionFailure = nil
+        isRestarting = true
+        restartNote = []
+        tracking = TrackingSummary(good: false, short: "正在重启", title: "正在重新启动相机", hint: "")
+        restartPending = true
+        attemptRestart()
+    }
+
+    /// UI tests (no ARKit): the stopped state a real device shows after the automatic restarts gave up.
+    private func simulateSessionFailure() {
+        let camera = NSError(domain: AVError.errorDomain, code: -11819,
+                             userInfo: [NSLocalizedDescriptionKey: "Cannot Complete Action"])
+        let error = NSError(domain: ARError.errorDomain, code: ARError.Code.sensorFailed.rawValue,
+                            userInfo: [NSLocalizedDescriptionKey: "Required sensor failed.", NSUnderlyingErrorKey: camera])
+        let failure = SessionFailure(error: error)
+        sessionFailure = failure
+        tracking = TrackingSummary(good: false, short: "相机停止", title: failure.title, hint: failure.hint)
     }
 
     private func updateFormatText() {
@@ -321,19 +443,16 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         formatText = "\(formatWidth)×\(formatHeight) · \(fps) fps · \(settings.codec.shortName)" + (hdr ? " · HDR" : "")
     }
 
-    /// Frame rate and shutter go to the capture device once ARKit has configured it.
+    /// The manual shutter goes to the capture device once ARKit has configured it. The camera's frame rate is left
+    /// alone (see CameraDeviceControl); frame rates below the format's are thinned out by the recorder.
     private func scheduleDeviceSetup() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self = self, self.isRunning else { return }
-            var problems: [String] = []
-            let fps = CaptureSettings.effectiveFPS(override: self.settings.fpsOverride, native: self.nativeFPS)
-            if let problem = CameraDeviceControl.applyFrameRate(fps) { problems.append(problem) }
-            if self.settings.shutter > 0 {
-                if let problem = CameraDeviceControl.applyShutter(denominator: self.settings.shutter) { problems.append(problem) }
+            if self.shutterActive {
+                if let problem = CameraDeviceControl.applyShutter(denominator: self.settings.shutter) { self.show(problem) }
             } else {
                 CameraDeviceControl.restoreAutoExposure()
             }
-            if !problems.isEmpty { self.show(problems.joined(separator: "\n")) }
         }
     }
 
@@ -379,14 +498,14 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
             return
         }
         let s = settings
-        lockedExposure = s.lockExposure && s.shutter == 0
+        lockedExposure = s.lockExposure && !shutterActive
         lockedWhiteBalance = s.lockWhiteBalance
         lockedFocus = s.lockFocus
         CameraDeviceControl.lock(exposure: lockedExposure, whiteBalance: lockedWhiteBalance, focus: lockedFocus)
         let fps = CaptureSettings.effectiveFPS(override: s.fpsOverride, native: nativeFPS)
         let start = PendingStart(name: name, directory: directory, settings: s, fps: fps,
                                  nativeFPS: nativeFPS, lensAperture: CameraDeviceControl.lensAperture,
-                                 audioWanted: s.audio && micGranted, fallbackRotation: Self.interfaceRotation(),
+                                 audioWanted: audioActive, fallbackRotation: Self.interfaceRotation(),
                                  systemVersion: DeviceInfo.systemVersion)
         isRecording = true
         recordFPS = fps
@@ -467,7 +586,11 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
         lockedFocus = false
         show(message)
         updateRemaining()
-        if isRunning && sessionKey(for: settings) != appliedSessionKey { runSession() }
+        if restartPending {
+            attemptRestart()
+        } else if isRunning && sessionKey(for: settings) != appliedSessionKey {
+            runSession()
+        }
     }
 
     private func makeRecorder(_ start: PendingStart, frame: ARFrame) -> TakeRecorder {
@@ -510,6 +633,10 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     // MARK: ARSessionDelegate (arQueue)
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        if reportFirstFrame {
+            reportFirstFrame = false
+            DispatchQueue.main.async { self.sessionRecovered() }
+        }
         fpsMeter.add(frame.timestamp)
         if let start = pendingStart {
             pendingStart = nil
@@ -597,11 +724,9 @@ final class ARCaptureController: NSObject, ObservableObject, ARSessionDelegate {
     }
 
     func session(_ session: ARSession, didFailWithError error: Error) {
-        let message = error.localizedDescription
-        DispatchQueue.main.async {
-            if self.isRecording { self.stopRecording() }
-            self.show("AR 会话出错：\(message)")
-        }
+        let failure = SessionFailure(error: error)
+        print("[CamTrackAE] session failed: \(failure.codes) \(error)")
+        DispatchQueue.main.async { self.handleSessionFailure(failure) }
     }
 
     /// Plane and mesh anchors for the 3D view (rate-limited per anchor).

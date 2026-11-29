@@ -9,31 +9,8 @@ enum CameraDeviceControl {
 
     static var lensAperture: Float? { device?.lensAperture }
 
-    /// Pins the capture frame duration (fixed frame rate). Returns an error message, nil on success.
-    static func applyFrameRate(_ fps: Int) -> String? {
-        guard fps > 0, let d = device else { return nil }
-        let target = Double(fps)
-        let supported = d.activeFormat.videoSupportedFrameRateRanges.contains { range in
-            range.minFrameRate - 0.01 <= target && target <= range.maxFrameRate + 0.01
-        }
-        guard supported else { return "当前视频格式不支持 \(fps) fps，已使用默认帧率" }
-        let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        do {
-            try d.lockForConfiguration()
-            // Keep min <= max while changing: lengthen max first when slowing down, shorten min first when speeding up.
-            if CMTimeCompare(duration, d.activeVideoMaxFrameDuration) > 0 {
-                d.activeVideoMaxFrameDuration = duration
-                d.activeVideoMinFrameDuration = duration
-            } else {
-                d.activeVideoMinFrameDuration = duration
-                d.activeVideoMaxFrameDuration = duration
-            }
-            d.unlockForConfiguration()
-            return nil
-        } catch {
-            return "无法设置帧率：\(error.localizedDescription)"
-        }
-    }
+    // The frame rate (activeVideoMin/MaxFrameDuration) is never changed here: the build that did it stopped with
+    // "Required sensor failed" on a real iPhone. Other frame rates are thinned out of the captures by TakeRecorder.
 
     /// Fixed shutter 1/denominator s; ISO is chosen to keep the current brightness.
     static func applyShutter(denominator: Int) -> String? {

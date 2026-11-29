@@ -45,7 +45,8 @@ final class SceneDataTests: XCTestCase {
         XCTAssertEqual(hd.maxFPS, 60)
         XCTAssertEqual(VideoFormatCatalog.choice(for: 30, in: hd)?.key, "sim-1920x1440@30")
         XCTAssertEqual(VideoFormatCatalog.choice(for: 30, in: hd)?.fpsOverride, 0)
-        XCTAssertEqual(VideoFormatCatalog.choice(for: 24, in: hd)?.key, "sim-1920x1440@30")
+        // Other rates are thinned out of the fastest format (closest captures); the camera's rate is never changed.
+        XCTAssertEqual(VideoFormatCatalog.choice(for: 24, in: hd)?.key, "sim-1920x1440@60")
         XCTAssertEqual(VideoFormatCatalog.choice(for: 24, in: hd)?.fpsOverride, 24)
         XCTAssertEqual(VideoFormatCatalog.choice(for: 50, in: hd)?.key, "sim-1920x1440@60")
         XCTAssertNil(VideoFormatCatalog.choice(for: 60, in: groups[0]))

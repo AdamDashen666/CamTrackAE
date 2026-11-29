@@ -170,7 +170,7 @@ private struct CaptureCanvas: View {
 
     @ViewBuilder
     private func controls(_ l: CaptureLayout) -> some View {
-        let cautious = (capture.isRunning || capture.isSimulated) && !capture.tracking.good
+        let cautious = capture.trackingAlert
         let full = l.size
         HUDView(capture: capture, settings: store.settings, landscape: l.landscape)
             .padding(.horizontal, l.landscape ? 70 : 14)
@@ -210,7 +210,12 @@ private struct CaptureCanvas: View {
             }
         }
 
-        if cautious {
+        if let failure = capture.sessionFailure {
+            SessionFailureView(failure: failure) { capture.retrySession() }
+                .padding(.horizontal, 24)
+                .padding(.top, mode3D ? (l.landscape ? 100 : 330) : (l.landscape ? 56 : 140))
+                .frame(width: full.width, height: full.height, alignment: .top)
+        } else if cautious {
             AttentionView(title: capture.tracking.title, hint: capture.tracking.hint)
                 .padding(.top, mode3D ? (l.landscape ? 100 : 330) : (l.landscape ? 56 : 140))
                 .frame(width: full.width, height: full.height, alignment: .top)
@@ -223,14 +228,19 @@ private struct CaptureCanvas: View {
         if let toast = capture.toast {
             ToastView(text: toast)
                 .padding(.horizontal, 24)
-                .padding(.top, toastTop(l, cautious: cautious || capture.thermalWarning))
+                .padding(.top, toastTop(l, cautious: cautious || capture.thermalWarning, failure: capture.sessionFailure != nil))
                 .frame(width: full.width, height: full.height, alignment: .top)
                 .transition(.opacity)
                 .id(toast)
         }
     }
 
-    private func toastTop(_ l: CaptureLayout, cautious: Bool) -> CGFloat {
+    private func toastTop(_ l: CaptureLayout, cautious: Bool, failure: Bool) -> CGFloat {
+        // Below the failure card (title, two lines of advice, the codes and the retry button).
+        if failure {
+            if l.landscape { return mode3D ? 262 : 218 }
+            return mode3D ? 492 : 302
+        }
         if l.landscape {
             if mode3D { return cautious ? 162 : 156 }
             return cautious ? 118 : 56

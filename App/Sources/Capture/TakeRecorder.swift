@@ -87,6 +87,17 @@ final class TakeRecorder {
     init(config: RecorderConfig) {
         self.config = config
         self.usedCodec = config.codec
+        if config.fps < config.nativeFPS {
+            notes.append("相机以 \(config.nativeFPS) fps 拍摄，视频每帧取时间最近的一格画面成为 \(config.fps) fps，动作会有轻微的不均匀；摄像机数据与画面逐帧对应。")
+        }
+    }
+
+    /// Timeline slot of a capture taken `elapsed` seconds after the first one. Each slot gets the capture nearest to
+    /// its time: when the camera runs faster than the timeline (60 fps captured, 24 delivered) the slot boundaries
+    /// fall halfway between two captures, so timestamp jitter never changes which capture a slot gets.
+    static func slot(elapsed: Double, fps: Int, nativeFPS: Int) -> Int {
+        let step = nativeFPS > fps ? Double(fps) / Double(nativeFPS) : 1
+        return Int((elapsed * Double(fps) + step / 2).rounded(.down))
     }
 
     static func sample(from meta: FrameMeta, index: Int, duplicate: Bool) -> FrameSample {
@@ -116,7 +127,7 @@ final class TakeRecorder {
 
         let index: Int
         if let t0 = firstTimestamp {
-            index = Int(((meta.timestamp - t0) * Double(config.fps)).rounded())
+            index = Self.slot(elapsed: meta.timestamp - t0, fps: config.fps, nativeFPS: config.nativeFPS)
         } else {
             firstTimestamp = meta.timestamp
             index = 0
