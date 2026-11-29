@@ -8,7 +8,10 @@ iPhone/iPad App：ARKit 世界跟踪 + 录视频（最高 4K30 / HD60），逐�
 - `App/Sources/Capture/ARCaptureController.swift`：AR 会话（delegateQueue 是后台串行队列 arQueue）、录制状态机、准星射线检测（0.1 s 一次）、
   标记（只用按钮放在准星处，可撤销/清除）、跟踪点按 identifier 累积、扫描状态机、给 3D 视图喂数据（`scene3D`）。
   没有 ARKit（模拟器）时 `startSimulation()` 用 `Demo/SimulatedRoom.swift` 的演示房间，录制禁用，其他都能点。
-- `App/Sources/Capture/TakeRecorder.swift`：AVAssetWriter，恒定帧率时间轴（帧 i 在 i/fps；掉帧用下一帧补，位姿跟着画面）、
+  会话失败时按 `SessionFailure.swift` 的 `SessionRecoveryPolicy` 自动重启（照原样且关手动快门 → 关录音 → 停下，显示原因、
+  错误链和“重试”）；模拟器里环境变量 `SIMULATE_SESSION_FAILURE=1` 直接显示停下的状态（UI 测试用）。
+- `App/Sources/Capture/TakeRecorder.swift`：AVAssetWriter，恒定帧率时间轴（帧 i 在 i/fps；相机比时间轴快时每格取时间最近的
+  一帧（`slot(elapsed:fps:nativeFPS:)`），掉帧用下一帧补，位姿跟着画面）、
   逐帧跟踪状态的游程（HUD 跟踪条）、收尾写 camera.json/summary.json/jsx/README/points.ply/scene_mesh.obj。
 - `App/Sources/Capture/SceneVisualizer.swift`：实时画面上的平面网格、标记（固定屏幕大小）和可选跟踪点。
 - `App/Sources/Scene3D/`：`Scene3DModel`（线程安全的 3D 数据，按版本号增量更新）、`Scene3DController`（SceneKit 渲染 +
@@ -32,10 +35,14 @@ iPhone/iPad App：ARKit 世界跟踪 + 录视频（最高 4K30 / HD60），逐�
 - 扫描只在 3D 视图里：LiDAR 机型开 `sceneReconstruction = .mesh`，结束时把网格拷到内存并关掉重建；
   `session.run` 从不带 `.resetTracking`，扫描、标记和之后录的素材在同一坐标系。
 - UI 测试按 accessibilityIdentifier 找控件（`UITests/CamTrackUITests.swift`），改控件的 identifier 要同步改测试。
+- 不改 ARKit 相机的帧率（见 important.md）；非原生帧率选该分辨率最快的格式，由录制时间轴抽帧。
 
 ## 状态
-- 新界面（按用户确认的 HTML Demo 第四版）已实现，CI 全部通过（run 46192589741），未签名 IPA 已交付。
-- 未验证（需要真机）：ARKit 录制、帧率锁定（24/25/48/50）、曝光锁定、音频同步、扫描（网格、覆盖率、扫描后关重建是否卡顿、
+- 新界面（按用户确认的 HTML Demo 第四版）已实现并交付。
+- 真机第一次反馈（灵动岛 iPhone）：一启动就“跟踪不可用 / AR 会话出错：Required sensor failed.”，当时选 720p 30 fps
+  （该格式原生 60 fps，旧版 0.8 秒后把相机帧时长锁到 1/30）。已改（commit 46f0555）：不再改帧时长；会话失败自动重启，
+  停下时显示错误链。**等用户装新版确认**；若仍失败，看拍摄页的错误码：CoreMotion = 运动传感器，AVFoundation = 相机或麦克风。
+- 未验证（需要真机）：ARKit 录制、24/25/48/50 抽帧的观感、曝光锁定、音频同步、扫描（网格、覆盖率、扫描后关重建是否卡顿、
   4K 格式下能否开重建）、准星射线检测和平面分类名、AE 2024+ 导入 OBJ 网格的位置和比例（脚本假设 1 单位 = 1 像素，Orientation 180,0,0）。
 
 ## 可能的后续

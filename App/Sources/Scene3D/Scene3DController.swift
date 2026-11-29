@@ -103,8 +103,11 @@ final class Scene3DController: NSObject, ObservableObject, SCNSceneRendererDeleg
     private func makeView() -> SCNView {
         let v = SCNView(frame: .zero, options: nil)
         v.backgroundColor = background
-        v.antialiasingMode = .multisampling4X
-        v.preferredFramesPerSecond = 60
+        // UI tests run two simulators side by side on one CI machine, recording the screen: a 60 fps, 4× multisampled
+        // 3D view there made UI queries time out. Real devices keep the full quality.
+        let light = AppBootstrap.isUITesting
+        v.antialiasingMode = light ? .none : .multisampling4X
+        v.preferredFramesPerSecond = light ? 15 : 60
         v.allowsCameraControl = false
         // One accessibility element instead of SceneKit's element per node (that list makes UI-test snapshots slow).
         v.isAccessibilityElement = true
